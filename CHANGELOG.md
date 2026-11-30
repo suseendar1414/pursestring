@@ -13,6 +13,11 @@
 
 - **`approval_sha256`.** Every intent's exact terms (agent, task, vendor, amount in minor units, currency, recurrence, rail, payee, x402 `payTo`, PayPal tool arguments) are hashed when it is ruled on. An approval binds to that hash, it is checked again right before money moves, and one changed cent refuses the payment. Approvers can name the hash they saw (Slack button, `pursestring approve --terms`, `POST /intents/:id/approve`); a different hash approves nothing. The hash is written into Airwallex, Stripe Connect, RazorpayX and Modern Treasury metadata, so the provider's own record shows what was approved.
 
+### Cash reserve and team budgets
+
+- **`hard_limits.reserve_floor`** (opt-in). Reads the live Airwallex balance and refuses any spend that would take `min(balance, ring_fence)`, less what PurseString has already committed, below the floor. Checked at submit and again before money moves; an unreadable balance fails closed.
+- **`teams`**. Shared daily and monthly budgets across several agents (`teams.budget` rule), deny by default or `on_exceed: require_approval`.
+
 ### Cards locked to the approved terms
 
 - **`cards.merchants`**: per vendor, the merchant category codes (and Airwallex merchant brand IDs) a card may be charged under. Airwallex cards carry them as authorization controls; rails with real-time authorization decline other categories with `category_not_allowed`.

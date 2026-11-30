@@ -53,6 +53,13 @@ hard_limits:
     enabled: true
     max_intents: 20
     window_minutes: 10            # rolling window
+  # reserve_floor:                # off unless set: keep live cash above a floor (see below)
+  #   amount: 20000
+  #   currency: USD
+  #   source: airwallex           # airwallex | airwallex_payouts
+  #   ring_fence: 25000           # optional: the most of the balance agents may touch
+
+teams: []                         # shared team budgets: [{name, agents, daily_budget, monthly_budget, on_exceed}] (see below)
 
 intent:
   require_alternatives: true
@@ -193,6 +200,40 @@ hard_limits:
 - `check_policy_compliance` shows whether the next intent would pass, without using a slot.
 
 Loop detection (below) is the narrower check: the same vendor at about the same amount, and it halts the agent. The velocity limit is the wide net for everything else.
+
+## Cash reserve floor
+
+Budgets cap what agents spend. The reserve floor protects what the company keeps: no spend may take the cash agents can reach below a floor.
+
+```yaml
+hard_limits:
+  reserve_floor:
+    amount: 20000                 # keep at least this much
+    currency: USD                 # the balance checked; spends in other currencies aren't checked
+    source: airwallex             # read the live balance from this configured rail (airwallex or airwallex_payouts)
+    ring_fence: 25000             # optional: count the balance as at most this much
+```
+
+For every spend in that currency: `min(live balance, ring_fence) - committed - amount` must stay at or above `amount`. **Committed** is what PurseString has approved but not yet seen leave the balance: approved intents not yet spent, cards and payouts in flight, and the unused part of every live card (a single-use card's limit until it's charged, a recurring card's monthly cap less this month's charges).
+
+- It is checked when an intent is submitted (rule `hard_limits.reserve_floor`, a deny) and again right before money moves, against a fresh balance. At spend time a failure returns `reserve_floor` and leaves the intent approved, so it can go through once more cash comes in.
+- An unreadable balance fails closed: nothing is spent.
+- The balance is `available_amount` from Airwallex's `GET /api/v1/balances/current` (cash account). `check_policy_compliance` doesn't read it; the real check happens at submit.
+
+## Team budget pools
+
+Per-agent budgets don't stop five agents on one team each spending their own limit. A team pool counts every agent on it together:
+
+```yaml
+teams:
+  - name: research
+    agents: [research-1, research-2, research-3]
+    daily_budget: 500             # UTC day
+    monthly_budget: 5000          # UTC month; give either or both
+    on_exceed: deny               # default; require_approval lets a human approve past it
+```
+
+Spend is counted like the per-agent budget (cards at their cost less refunds, payouts, governed tool calls, money in flight), in the policy currency, under the same lock, so parallel requests from two agents can't both slip under it. An agent on several teams needs room in each. The rule is `teams.budget`, and its detail names the team and what's left.
 
 ## Kill switch and loop detection
 

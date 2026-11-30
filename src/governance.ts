@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { exponent, formatMinor, isWholeMinor, toMajor, toMinor } from "./money.js";
 import { cardCostMinor, holdStatus, openHoldMinor, usedMinor } from "./holds.js";
 import { idempotencyKey, spentToday, Store } from "./store.js";
+import { reserveRule, teamRules, type BalanceRead } from "./reserve.js";
 import { termsHash } from "./terms.js";
 import { velocityRule } from "./velocity.js";
 import {
@@ -453,6 +454,7 @@ export class Governance {
       });
       const velocity = velocityRule(this.config.policy, intents, intent.agent_id, now);
       if (velocity) evaluation = withRule(evaluation, velocity);
+      for (const t of teamRules(this.config.policy, intents, intent, now)) evaluation = withRule(evaluation, t);
       return { evaluation, existing: this.findRecent(intents, key, now) };
     });
     this.audit("policy_checked", {
@@ -467,9 +469,34 @@ export class Governance {
   /** How an intent is ruled on: the purchase policy, or the PayPal-tool policy for a governed tool call. */
   private evaluateRecord(intent: PurchaseIntent, action: ActionRecord | undefined, intents: Record<string, IntentRecord>, now: Date) {
     const spent = spentToday(intents, intent.agent_id, now, this.config.policy.currency);
-    return action
+    let evaluation = action
       ? evaluateToolCall(this.config.policy, action.tool, action.args, { agentId: intent.agent_id, spentTodayByAgent: spent })
       : evaluate(this.config.policy, intent, { spentTodayByAgent: spent });
+    // Team pools count every agent on the team, so they are checked here, with all intents in view.
+    if (!action || intent.amount > 0) for (const t of teamRules(this.config.policy, intents, intent, now)) evaluation = withRule(evaluation, t);
+    return evaluation;
+  }
+
+  /**
+   * The live balance for the reserve-floor check, read before the lock (it's a network call). Undefined when no floor
+   * applies to this currency. A failed read is returned as an error, and the check then fails closed.
+   */
+  private async reserveBalance(currency: string): Promise<BalanceRead | undefined> {
+    const rf = this.config.policy.hard_limits.reserve_floor;
+    if (!rf || currency.toUpperCase() !== rf.currency.toUpperCase()) return undefined;
+    try {
+      const adapter = this.rails.get(rf.source);
+      if (!adapter.getBalance) return { error: `the ${rf.source} rail can't report a balance` };
+      return { available: await adapter.getBalance(rf.currency) };
+    } catch (err) {
+      return { error: (err as Error).message };
+    }
+  }
+
+  /** reserveBalance() for an existing intent, read before its spend claim. */
+  private async spendBalance(intentId: string): Promise<BalanceRead | undefined> {
+    const rec = this.store.get(intentId);
+    return rec ? this.reserveBalance(rec.intent.currency) : undefined;
   }
 
   async submitIntent(
@@ -479,6 +506,7 @@ export class Governance {
   ): Promise<SubmitResult> {
     checkAmount(intent);
     const key = idempotencyKey(intent);
+    const balance = await this.reserveBalance(intent.currency);
     let approvalCode: string | undefined;
     let resumeCode: string | undefined;
     let tripped: HaltRecord | undefined;
@@ -494,6 +522,8 @@ export class Governance {
         // Counted in the same transaction as the write, like the budget, so parallel requests can't all slip under it.
         const velocity = velocityRule(this.config.policy, intents, intent.agent_id, now);
         if (velocity) evaluation = withRule(evaluation, velocity);
+        const reserve = reserveRule(this.config.policy, intents, intent, now, balance);
+        if (reserve) evaluation = withRule(evaluation, reserve);
       }
       if (halt) {
         evaluation = withRule(evaluation, {
@@ -640,7 +670,7 @@ export class Governance {
    * The checks every way of moving money shares: the intent must be approved and live, and an auto-approval is
    * re-checked against today's budget, since other spends may have happened since submit. Runs inside a transaction.
    */
-  private assertSpendable(rec: IntentRecord, intents: Record<string, IntentRecord>, now: Date, halts: Halts) {
+  private assertSpendable(rec: IntentRecord, intents: Record<string, IntentRecord>, now: Date, halts: Halts, balance?: BalanceRead) {
     const intentId = rec.intent_id;
     this.assertNotHalted(rec, halts);
     if (rec.status === "pending_approval") {
@@ -666,6 +696,15 @@ export class Governance {
         rec.updated_at = now.toISOString();
         throw new GovernanceError(`Intent ${intentId} no longer qualifies for auto-approval: ${fresh.summary}`, rec.status);
       }
+    }
+    // The cash reserve is checked again at spend time, against a fresh balance: other money may have left since the
+    // decision. Not enough room leaves the intent approved, so it can go through once cash comes in.
+    const reserve = reserveRule(this.config.policy, intents, rec.intent, now, balance, rec.intent_id);
+    if (reserve && !reserve.passed) {
+      throw new GovernanceError(
+        `Not paid: ${intentId} would take cash below the reserve floor (${reserve.detail}). Tell the user; it can be retried once more cash is in.`,
+        "reserve_floor",
+      );
     }
   }
 
@@ -706,6 +745,7 @@ export class Governance {
       );
     }
     type Claim = { kind: "replay"; record: IntentRecord } | { kind: "issue"; record: IntentRecord };
+    const balance = await this.spendBalance(intentId);
     const claim = this.claimTx((intents, now, halts): Claim => {
       const rec = intents[intentId];
       if (!rec) throw new GovernanceError(`No intent ${intentId}. Call submit_purchase_intent first.`, "not_found");
@@ -731,7 +771,7 @@ export class Governance {
       if (rec.status === "issuing" && now.getTime() - new Date(rec.updated_at).getTime() < ISSUING_STALE_MS) {
         throw new GovernanceError(`A card for ${intentId} is being issued right now. Retry in a few seconds.`, "in_progress");
       }
-      this.assertSpendable(rec, intents, now, halts);
+      this.assertSpendable(rec, intents, now, halts, balance);
       rec.status = "issuing";
       rec.updated_at = now.toISOString();
       return { kind: "issue", record: rec };
@@ -845,6 +885,7 @@ export class Governance {
     }
 
     type Claim = { kind: "replay"; record: IntentRecord } | { kind: "pay"; record: IntentRecord; payee: Payee };
+    const balance = await this.spendBalance(intentId);
     const claim = this.claimTx((intents, now, halts): Claim => {
       const rec = intents[intentId];
       if (rec.status === "paid" && rec.payment) return { kind: "replay", record: rec };
@@ -853,7 +894,7 @@ export class Governance {
         throw new GovernanceError(`A payment for ${intentId} is being sent right now. Retry in a few seconds.`, "in_progress");
       }
       // A stale "paying" means a crash mid-call. Retrying is safe: the rail dedupes on the intent ID.
-      if (rec.status !== "paying") this.assertSpendable(rec, intents, now, halts);
+      if (rec.status !== "paying") this.assertSpendable(rec, intents, now, halts, balance);
       if (rec.intent.is_recurring) {
         throw new GovernanceError(
           `${intentId} is recurring, and a payout is a one-off payment. Route recurring spend to a card rail in policies.yaml.`,
@@ -1008,6 +1049,7 @@ export class Governance {
     }
 
     type Claim = { kind: "replay"; record: IntentRecord } | { kind: "run"; record: IntentRecord };
+    const balance = await this.spendBalance(intentId);
     const claim = this.claimTx((intents, now, halts): Claim => {
       const rec = intents[intentId];
       if (rec.status === "executed") return { kind: "replay", record: rec };
@@ -1020,7 +1062,7 @@ export class Governance {
           "outcome_unknown",
         );
       }
-      this.assertSpendable(rec, intents, now, halts);
+      this.assertSpendable(rec, intents, now, halts, balance);
       rec.status = "executing";
       rec.updated_at = now.toISOString();
       return { kind: "run", record: rec };
@@ -1220,6 +1262,7 @@ export class Governance {
     fresh: { requirement: X402Requirement; resource: unknown } | undefined,
   ): Promise<X402FetchResult> {
     type Claim = { kind: "replay"; record: IntentRecord } | { kind: "pay"; record: IntentRecord; header: { name: string; value: string } };
+    const balance = await this.spendBalance(intentId);
     const claim = this.claimTx((intents, now, halts): Claim => {
       const rec = intents[intentId];
       if (rec.status === "paid") return { kind: "replay", record: rec };
@@ -1227,7 +1270,7 @@ export class Governance {
       if (rec.status === "paying" && now.getTime() - new Date(rec.updated_at).getTime() < ISSUING_STALE_MS) {
         throw new GovernanceError(`A payment for ${intentId} is being sent right now. Retry in a few seconds.`, "in_progress");
       }
-      if (rec.status !== "paying") this.assertSpendable(rec, intents, now, halts);
+      if (rec.status !== "paying") this.assertSpendable(rec, intents, now, halts, balance);
       const x = rec.x402!;
       let header: { name: string; value: string };
       if (x.authorization) {

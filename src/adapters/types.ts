@@ -63,6 +63,8 @@ export interface CardAdapter {
   readonly payeeField?: PayeeDestinationField;
   /** Payout rails: send the approved amount to the payee. Must be idempotent on intent_id. */
   sendPayout?(req: PayoutRequest): Promise<PayoutResult>;
+  /** The account's available balance in a currency, in major units, for hard_limits.reserve_floor. */
+  getBalance?(currency: string): Promise<number>;
   /** Payout rails: the payment's current status. */
   getPayout?(paymentId: string): Promise<PayoutResult>;
 }

@@ -299,10 +299,19 @@ function inFlight(r: IntentRecord): boolean {
 
 export function spentToday(intents: Record<string, IntentRecord>, agentId: string, now: Date, currency = "USD"): number {
   const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  return spentSince(intents, [agentId], dayStart, now, currency);
+}
+
+/**
+ * What these agents have spent since a moment: cards issued (at their cost, less refunds), payouts sent, governed
+ * tool calls run, and money in flight. The per-agent daily budget and team pools both count this way.
+ */
+export function spentSince(intents: Record<string, IntentRecord>, agentIds: string[], dayStart: Date, now: Date, currency = "USD"): number {
+  const agents = new Set(agentIds);
   const m = (n: number) => toMinor(n, currency);
   let sum = 0;
   for (const r of Object.values(intents)) {
-    if (r.intent.agent_id !== agentId) continue;
+    if (!agents.has(r.intent.agent_id)) continue;
     if (r.card && new Date(r.card.issued_at) >= dayStart) {
       const cost = m(toMajor(cardCostMinor(r, now), r.card.currency));
       sum += Math.max(0, cost - m(r.refunded_total ?? 0));

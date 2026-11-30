@@ -167,6 +167,10 @@ export class AirwallexAdapter implements CardAdapter {
     return this.details(ref.token, ref);
   }
 
+  getBalance(currency: string): Promise<number> {
+    return this.client.availableBalance(currency);
+  }
+
   /** Spec: "Update a Card" takes card_status, whose settable values are INACTIVE, ACTIVE and CLOSED. CLOSED is final. */
   async closeCard(ref: CardReference): Promise<void> {
     await this.setStatus(ref, "CLOSED");

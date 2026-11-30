@@ -48,6 +48,10 @@ export class AirwallexPayoutsAdapter implements CardAdapter {
     this.client = new AirwallexClient(opts);
   }
 
+  getBalance(currency: string): Promise<number> {
+    return this.client.availableBalance(currency);
+  }
+
   private static result(t: Transfer): PayoutResult {
     return { payment_id: t.id, status: t.status };
   }
