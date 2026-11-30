@@ -33,6 +33,7 @@ const LITHIC_RESULT: Record<AuthorizationCode, string> = {
   over_amount: "INSUFFICIENT_FUNDS",
   already_used: "VELOCITY_EXCEEDED",
   merchant_mismatch: "UNAUTHORIZED_MERCHANT",
+  category_not_allowed: "UNAUTHORIZED_MERCHANT",
   card_expired: "CARD_PAUSED",
   intent_not_active: "CARD_PAUSED",
   unknown_card: "CARD_PAUSED",
@@ -367,7 +368,7 @@ export function startHttp(
           const halt = await gov.halt({ agent_id: body.agent_id, reason: body.reason ?? "halted over HTTP", by: body.by ?? "http-admin", via: "http" });
           return send(res, 200, halt);
         }
-        return send(res, 200, gov.resume({ agent_id: body.agent_id, by: body.by ?? "http-admin", via: "http" }));
+        return send(res, 200, await gov.resume({ agent_id: body.agent_id, by: body.by ?? "http-admin", via: "http" }));
       }
 
       if (url.pathname === "/halts" && req.method === "GET") {

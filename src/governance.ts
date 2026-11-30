@@ -2,7 +2,7 @@ import type { Rails } from "./adapters/index.js";
 import { hashApprovalCode, newApprovalCode, verifyApprovalCode, type ApprovalChannel } from "./approvals.js";
 import { policyHash, stableJson, type Config } from "./config.js";
 import type { Notifier, RefundNotice } from "./notify.js";
-import { activeHalt, haltKey, similarRecent, type HaltRecord, type Halts } from "./killswitch.js";
+import { activeHalt, haltCovers, haltKey, recentStrikes, similarRecent, type HaltRecord, type Halts } from "./killswitch.js";
 import { domainMatches, evaluate, evaluateToolCall, normalizeDomain, routeRail, toolCallAmount, vendorLabel, withRule } from "./policy.js";
 import { createHash } from "node:crypto";
 import { exponent, formatMinor, isWholeMinor, toMajor, toMinor } from "./money.js";
@@ -131,6 +131,7 @@ export type AuthorizationCode =
   | "already_used"
   | "over_amount"
   | "merchant_mismatch"
+  | "category_not_allowed"
   | "halted";
 
 export interface AuthorizationDecision {
@@ -518,6 +519,30 @@ export class Governance {
       const status =
         evaluation.decision === "auto_approve" ? "approved" : evaluation.decision === "deny" ? "denied" : "pending_approval";
       const ts = now.toISOString();
+      // A policy denial is a strike. Denials the kill switch itself caused aren't: the agent is already stopped.
+      const strike = status === "denied" && !halt && !tripped;
+      const strikes = this.config.policy.kill_switch.strikes;
+      if (strike && strikes.enabled) {
+        const prior = recentStrikes(this.config.policy, intents, halts, intent.agent_id, now);
+        if (prior.length + 1 >= strikes.max_denials) {
+          const reason = `${prior.length + 1} purchases denied by policy in ${strikes.window_minutes} minutes`;
+          tripped = {
+            scope: "agent",
+            agent_id: intent.agent_id.trim(),
+            reason,
+            by: "policy:strikes",
+            via: "strikes",
+            tripped_at: ts,
+            intent_ids: [...prior.map((r) => r.intent_id), intentId],
+          };
+          if (this.requireCode && this.canSendCode) {
+            resumeCode = newApprovalCode();
+            tripped.resume_code = hashApprovalCode(resumeCode);
+          }
+          halts[haltKey(intent.agent_id)] = tripped;
+          evaluation = withRule(evaluation, { rule: "kill_switch.strikes", passed: false, effect: "deny", detail: reason });
+        }
+      }
       const rail = action ? "paypal" : (extra.rail ?? routeRail(this.config.policy, intent).rail);
       const record: IntentRecord = {
         intent_id: intentId,
@@ -534,12 +559,14 @@ export class Governance {
         evidence: this.gatherEvidence(intent, rail, now, extra.x402),
         ...(status === "approved" ? { approved_by: "policy:auto_approve" } : {}),
         ...(status === "denied" ? { denied_by: "policy" } : {}),
+        ...(strike ? { strike_at: ts } : {}),
       };
       if (status === "pending_approval" && this.requireCode && this.canSendCode) {
         approvalCode = newApprovalCode();
         record.approval_code = hashApprovalCode(approvalCode);
       }
       intents[record.intent_id] = record;
+      if (tripped) this.cancelPendingTx(intents, tripped, now);
       return { record, deduplicated: false };
     });
 
@@ -576,7 +603,7 @@ export class Governance {
       });
       if (record.status === "pending_approval") await this.notifier.approvalRequested(record, { code: approvalCode });
     }
-    if (tripped) await this.haltNotice(tripped, resumeCode);
+    if (tripped) await this.afterHalt(tripped, resumeCode);
     return result;
   }
 
@@ -709,6 +736,9 @@ export class Governance {
     const rec = claim.record;
     const singleUse = !rec.intent.is_recurring;
     const adapter = this.railFor(rec);
+    const controls = this.cardControls(rec.intent.vendor_domain);
+    // Worked out before the card exists so the rail and PurseString stop the card at the same moment.
+    const validUntil = singleUse ? new Date(Date.now() + this.config.policy.cards.ttl_minutes * 60_000).toISOString() : undefined;
     let card: CardDetails;
     try {
       card = await adapter.issueCard({
@@ -718,6 +748,10 @@ export class Governance {
         vendor_domain: rec.intent.vendor_domain,
         single_use: singleUse,
         memo: `pursestring ${rec.intent_id} ${rec.intent.agent_id}/${rec.intent.task_id} ${rec.intent.vendor_domain}`,
+        lock_currency: this.config.policy.cards.lock_currency,
+        ...(controls.mcc.length ? { mcc: controls.mcc } : {}),
+        ...(controls.brands.length ? { merchant_brand_ids: controls.brands } : {}),
+        ...(validUntil ? { valid_until: validUntil } : {}),
       });
     } catch (err) {
       this.store.transact((intents, now) => {
@@ -741,9 +775,10 @@ export class Governance {
         currency: card.currency,
         single_use: card.single_use,
         ...(card.single_use
-          ? { expires_at: new Date(now.getTime() + this.config.policy.cards.ttl_minutes * 60_000).toISOString() }
+          ? { expires_at: validUntil ?? new Date(now.getTime() + this.config.policy.cards.ttl_minutes * 60_000).toISOString() }
           : {}),
         ...(this.jitGated(card.adapter) ? { jit_gated: true } : {}),
+        ...(controls.mcc.length ? { mcc: controls.mcc } : {}),
       };
       return r;
     });
@@ -756,10 +791,21 @@ export class Governance {
       currency: card.currency,
       single_use: card.single_use,
       expires_at: updated.card?.expires_at,
+      controls: {
+        currency: this.config.policy.cards.lock_currency ? card.currency : null,
+        mcc: controls.mcc,
+        merchant_brand_ids: controls.brands,
+      },
       approved_by: updated.approved_by,
       recheck: updated.recheck,
     });
     return { card: { ...card, expires_at: updated.card?.expires_at }, record: updated, replayed: false };
+  }
+
+  /** What cards.merchants says a card for this vendor may be used for, beyond the amount. */
+  private cardControls(vendor: string): { mcc: string[]; brands: string[] } {
+    const entry = this.config.policy.cards.merchants.find((m) => domainMatches(vendor, m.vendor));
+    return { mcc: entry?.mcc ?? [], brands: entry?.airwallex_brand_ids ?? [] };
   }
 
   /**
@@ -1278,7 +1324,7 @@ export class Governance {
    */
   async halt(opts: { agent_id?: string; reason: string; by: string; via: ApprovalChannel }): Promise<HaltRecord> {
     let code: string | undefined;
-    const out = this.store.transact((_intents, now, halts) => {
+    const out = this.store.transact((intents, now, halts) => {
       const key = haltKey(opts.agent_id);
       const current = halts[key];
       if (current && !current.resumed_at) return { halt: current, fresh: false };
@@ -1295,18 +1341,129 @@ export class Governance {
         halt.resume_code = hashApprovalCode(code);
       }
       halts[key] = halt;
+      this.cancelPendingTx(intents, halt, now);
       return { halt, fresh: true };
     });
-    if (out.fresh) await this.haltNotice(out.halt, code);
-    const { resume_code: _c, ...shown } = out.halt;
+    if (out.fresh) await this.afterHalt(out.halt, code);
+    const { resume_code: _c, ...shown } = this.store.transact((_i, _n, halts) => halts[haltKey(opts.agent_id)]);
     return shown;
+  }
+
+  /**
+   * A halt also ends the approvals still waiting on a human: an approver shouldn't be able to wave through, after the
+   * resume, something the agent asked for while it was misbehaving. They are denied, and stay denied after a resume.
+   * Runs inside the transaction that writes the halt.
+   */
+  private cancelPendingTx(intents: Record<string, IntentRecord>, halt: HaltRecord, now: Date) {
+    const ids: string[] = [];
+    for (const rec of Object.values(intents)) {
+      if (rec.status !== "pending_approval" || !haltCovers(halt, rec.intent.agent_id)) continue;
+      rec.status = "denied";
+      rec.denied_by = "kill_switch";
+      rec.decision_note = `Cancelled by the kill switch: ${halt.reason}`;
+      rec.approval_code = undefined;
+      rec.updated_at = now.toISOString();
+      ids.push(rec.intent_id);
+    }
+    if (ids.length) halt.cancelled_intents = ids;
+  }
+
+  /** Everything a fresh halt sets off outside the store: the notice, then freezing the halted agents' live cards. */
+  private async afterHalt(halt: HaltRecord, code?: string) {
+    await this.haltNotice(halt, code);
+    await this.freezeCards(halt);
+  }
+
+  /** Cards that can still be charged: issued, not closed, not past their time. */
+  private liveCard(rec: IntentRecord, now: Date): boolean {
+    const c = rec.card;
+    return Boolean(c && rec.status === "card_issued" && !c.closed_at && !(c.expires_at && new Date(c.expires_at) <= now));
+  }
+
+  /**
+   * Freeze, at the rail, every live card of the agents a halt covers, so a halted agent's recurring card stops at the
+   * merchant too, not only at PurseString. Cards on rails that can't freeze are listed in the audit log. A failed
+   * freeze is logged and left: the halt itself still declines every real-time authorization.
+   */
+  private async freezeCards(halt: HaltRecord) {
+    const key = haltKey(halt.scope === "agent" ? halt.agent_id : undefined);
+    const now = new Date();
+    const due = this.store.list((r) => this.liveCard(r, now) && !r.card!.frozen_at && haltCovers(halt, r.intent.agent_id));
+    const frozen: string[] = [];
+    const failed: string[] = [];
+    for (const rec of due) {
+      let adapter: ReturnType<Rails["get"]>;
+      try {
+        adapter = this.railFor(rec);
+      } catch (err) {
+        failed.push(rec.intent_id);
+        this.audit("card_freeze_failed", { intent_id: rec.intent_id, error: String(err) });
+        continue;
+      }
+      if (!adapter.freezeCard) {
+        failed.push(rec.intent_id);
+        this.audit("card_freeze_failed", { intent_id: rec.intent_id, adapter: adapter.name, error: `the ${adapter.name} rail can't freeze cards` });
+        continue;
+      }
+      try {
+        await adapter.freezeCard(rec.card!);
+      } catch (err) {
+        failed.push(rec.intent_id);
+        this.audit("card_freeze_failed", { intent_id: rec.intent_id, adapter: adapter.name, error: String(err) });
+        continue;
+      }
+      this.store.transact((intents, t) => {
+        const c = intents[rec.intent_id].card;
+        if (c) {
+          c.frozen_at = t.toISOString();
+          c.frozen_by = key;
+        }
+      });
+      frozen.push(rec.intent_id);
+      this.audit("card_frozen", { intent_id: rec.intent_id, adapter: adapter.name, card_token: rec.card!.token, halt: key });
+    }
+    if (frozen.length || failed.length) {
+      this.store.transact((_i, _n, halts) => {
+        const h = halts[key];
+        if (h && h.tripped_at === halt.tripped_at) {
+          if (frozen.length) h.frozen_cards = frozen;
+          if (failed.length) h.freeze_failed = failed;
+        }
+      });
+    }
+  }
+
+  /**
+   * After a resume, unfreeze the cards that halt froze, unless another halt still covers their agent (the global
+   * switch is still on, say) or the card's time is up. A failed unfreeze is logged; the card stays frozen.
+   */
+  private async unfreezeCards(key: string) {
+    const now = new Date();
+    const halts = this.store.transact((_i, _n, h) => h);
+    const due = this.store.list((r) => this.liveCard(r, now) && r.card!.frozen_by === key && !activeHalt(halts, r.intent.agent_id));
+    for (const rec of due) {
+      try {
+        await this.railFor(rec).unfreezeCard?.(rec.card!);
+      } catch (err) {
+        this.audit("card_unfreeze_failed", { intent_id: rec.intent_id, error: String(err) });
+        continue;
+      }
+      this.store.transact((intents) => {
+        const c = intents[rec.intent_id].card;
+        if (c) {
+          c.frozen_at = undefined;
+          c.frozen_by = undefined;
+        }
+      });
+      this.audit("card_unfrozen", { intent_id: rec.intent_id, card_token: rec.card!.token, halt: key });
+    }
   }
 
   /**
    * Lift a halt. Like approving, a terminal resume needs the one-time code sent to Slack or Discord when codes are
    * required, so an agent with a shell can't switch itself back on. Lifting an agent's halt leaves a global one alone.
    */
-  resume(opts: { agent_id?: string; by: string; via: ApprovalChannel; code?: string }): HaltRecord {
+  async resume(opts: { agent_id?: string; by: string; via: ApprovalChannel; code?: string }): Promise<HaltRecord> {
     const key = haltKey(opts.agent_id);
     const out = this.store.transact((_intents, now, halts): { halt: HaltRecord; error?: GovernanceError } => {
       const h = halts[key];
@@ -1341,6 +1498,7 @@ export class Governance {
       throw out.error;
     }
     this.audit("kill_switch_resumed", { scope: out.halt.scope, agent_id: out.halt.agent_id, by: opts.by, via: opts.via });
+    await this.unfreezeCards(key);
     return out.halt;
   }
 
@@ -1533,6 +1691,13 @@ export class Governance {
             "over_amount",
             `${fmt(amount)} would take this month to ${fmt(spentThisMonth + amount)}, over the approved ${fmt(limit)} ${cur}/month.`,
           );
+        }
+      }
+      // The categories the card was issued for (cards.merchants), checked whether or not names must match.
+      if (card.mcc?.length) {
+        if (!req.mcc) return decide("category_not_allowed", `The charge has no merchant category; this card is only for ${card.mcc.join(", ")}.`);
+        if (!card.mcc.includes(req.mcc)) {
+          return decide("category_not_allowed", `Merchant category ${req.mcc} isn't one this card is for (${card.mcc.join(", ")}).`);
         }
       }
       if (jit.require_merchant_match) {

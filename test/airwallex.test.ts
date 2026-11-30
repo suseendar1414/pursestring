@@ -366,3 +366,61 @@ test("routing to airwallex_payouts needs only the client ID and API key", async 
   const { record } = await gov.submitIntent(intent());
   await assert.rejects(gov.sendPayment(record.intent_id), /AIRWALLEX_CLIENT_ID, AIRWALLEX_API_KEY are not both set/);
 });
+
+test("airwallex card: the approved terms become card controls (currency, MCCs, brand, expiry)", async () => {
+  const calls = stubFetch(cardRoutes());
+  await cards().issueCard({
+    ...cardReq,
+    lock_currency: true,
+    mcc: ["5734"],
+    merchant_brand_ids: ["245e5003-58ec-540c-89a0-e148e54c2518"],
+    valid_until: "2026-12-01T10:20:30.456Z",
+  });
+  const body = calls.find((c) => c.url.endsWith("/cards/create"))!.body as any;
+  assert.deepEqual(body.authorization_controls, {
+    allowed_transaction_count: "SINGLE",
+    transaction_limits: { currency: "EUR", limits: [{ amount: 12.4, interval: "PER_TRANSACTION" }] },
+    allowed_currencies: ["EUR"],
+    allowed_merchant_categories: ["5734"],
+    allowed_merchant_brands: { ids: ["245e5003-58ec-540c-89a0-e148e54c2518"] },
+    // The spec's own date-time format: whole seconds and +0000.
+    active_to: "2026-12-01T10:20:30+0000",
+  });
+});
+
+test("airwallex card: a recurring card gets no active_to, and freeze/unfreeze set INACTIVE and ACTIVE", async () => {
+  const calls = stubFetch([...cardRoutes(), on("POST", `/api/v1/issuing/cards/${CARD_ID}/update`, { body: EX.card_update_200 })]);
+  const a = cards();
+  await a.issueCard({ ...cardReq, single_use: false, valid_until: "2026-12-01T10:20:30Z" });
+  const body = calls.find((c) => c.url.endsWith("/cards/create"))!.body as any;
+  assert.equal("active_to" in body.authorization_controls, false);
+  const ref: CardReference = { adapter: "airwallex", token: CARD_ID, last_four: "1111", issued_at: "", spend_limit: 1, currency: "EUR", single_use: false };
+  await a.freezeCard(ref);
+  await a.unfreezeCard(ref);
+  const updates = calls.filter((c) => c.url.endsWith(`/cards/${CARD_ID}/update`));
+  assert.deepEqual(updates.map((c) => (c.body as any).card_status), ["INACTIVE", "ACTIVE"]);
+});
+
+test("airwallex card: governance sends cards.merchants and the card's TTL to the rail", async () => {
+  const calls = stubFetch(cardRoutes());
+  const dir = mkdtempSync(join(tmpdir(), "pursestring-awx-controls-"));
+  const config: Config = {
+    policy: parsePolicy({
+      vendors: { allowlist: ["pdfocr.io"] },
+      cards: { ttl_minutes: 10, merchants: [{ vendor: "pdfocr.io", mcc: ["5734"] }] },
+    }),
+    policyPath: null,
+    homeDir: dir,
+    env: {},
+  };
+  const gov = new Governance(config, new Store(dir), new Rails(config, { mock: cards() }), { approvalRequested: async () => {} });
+  const { record } = await gov.submitIntent(intent());
+  const before = Date.now();
+  const { card } = await gov.requestCard(record.intent_id);
+  const ctl = (calls.find((c) => c.url.endsWith("/cards/create"))!.body as any).authorization_controls;
+  assert.deepEqual(ctl.allowed_currencies, ["USD"]);
+  assert.deepEqual(ctl.allowed_merchant_categories, ["5734"]);
+  const activeTo = Date.parse(ctl.active_to.replace("+0000", "Z"));
+  assert.ok(Math.abs(activeTo - (before + 10 * 60_000)) < 5_000, "active_to is the card's TTL");
+  assert.equal(card.expires_at!.slice(0, 19), new Date(activeTo).toISOString().slice(0, 19), "PurseString and Airwallex stop it at the same moment");
+});

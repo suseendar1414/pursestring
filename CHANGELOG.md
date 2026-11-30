@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### The kill switch reaches the rails
+
+- **Halting freezes cards at the rail.** A halt now freezes the halted agents' live cards on the card rail itself (Airwallex `INACTIVE`, Lithic and Privacy `PAUSED`), so a subscription card stops at the merchant too, not only at PurseString. Resuming unfreezes only the cards that halt froze, and only when no other halt still covers the agent. Cards a rail couldn't freeze are listed (`freeze_failed`); the halt still declines their real-time authorizations.
+- **Halting cancels waiting approvals.** Approvals still waiting on a human when an agent is halted are denied (`denied_by: kill_switch`) and stay denied after the resume.
+- **Strikes** (on by default). An agent whose purchases the policy denies 5 times in an hour is halted, like loop detection. Tune or switch off under `kill_switch.strikes`.
+- `Governance.resume()` is now async (it unfreezes cards).
+
+### Cards locked to the approved terms
+
+- **`cards.merchants`**: per vendor, the merchant category codes (and Airwallex merchant brand IDs) a card may be charged under. Airwallex cards carry them as authorization controls; rails with real-time authorization decline other categories with `category_not_allowed`.
+- **Airwallex cards** also get `allowed_currencies` (the approved currency; `cards.lock_currency`, on by default) and, when single-use, `active_to` set to the moment PurseString closes the card. Stub-tested against the OpenAPI spec, like the rest of the Airwallex rail.
+
 ## 0.3.0 (2026-11-25)
 
 ⚠️ Still alpha. Start with low limits.

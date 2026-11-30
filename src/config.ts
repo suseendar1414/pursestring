@@ -260,8 +260,23 @@ const PolicySchema = z.object({
           amount_tolerance_percent: z.number().nonnegative().max(100).default(10),
         })
         .default({ enabled: true, window_minutes: 10, max_similar: 5, amount_tolerance_percent: 10 }),
+      /**
+       * Strikes: an agent whose purchases the policy keeps denying (a blocked vendor, over the hard limit, a missing
+       * goal) is probably confused or being steered, so it is halted after this many denials in the window.
+       */
+      strikes: z
+        .object({
+          enabled: z.boolean().default(true),
+          /** The denial that makes this many inside the window halts the agent. */
+          max_denials: z.number().int().min(2).default(5),
+          window_minutes: z.number().positive().default(60),
+        })
+        .default({ enabled: true, max_denials: 5, window_minutes: 60 }),
     })
-    .default({ loop_detection: { enabled: true, window_minutes: 10, max_similar: 5, amount_tolerance_percent: 10 } }),
+    .default({
+      loop_detection: { enabled: true, window_minutes: 10, max_similar: 5, amount_tolerance_percent: 10 },
+      strikes: { enabled: true, max_denials: 5, window_minutes: 60 },
+    }),
   /**
    * Pay for HTTP resources that answer 402 Payment Required (x402), in USDC from the wallet in X402_PRIVATE_KEY.
    * Every payment is a purchase intent like any other: same budgets, allowlist, approvals, kill switch and audit log.
@@ -316,8 +331,24 @@ const PolicySchema = z.object({
     .object({
       /** Single-use cards are closed this many minutes after issue. Recurring cards don't expire. */
       ttl_minutes: z.number().positive().default(10),
+      /** Refuse charges in any other currency than the approved one, on rails that can (Airwallex). */
+      lock_currency: z.boolean().default(true),
+      /**
+       * Per vendor, what the card may be used for beyond the amount: the merchant category codes it may be charged
+       * under, and on Airwallex the merchant brand IDs (GET /api/v1/issuing/merchant_brands). Airwallex puts them on
+       * the card; on rails with real-time authorization (Lithic ASA, /jit/authorize) PurseString declines other MCCs.
+       */
+      merchants: z
+        .array(
+          z.object({
+            vendor: z.string().min(1),
+            mcc: z.array(z.string().regex(/^\d{4}$/, "an MCC is 4 digits, e.g. \"5734\"")).default([]),
+            airwallex_brand_ids: z.array(z.string().regex(/^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/, "must be a UUID")).default([]),
+          }),
+        )
+        .default([]),
     })
-    .default({ ttl_minutes: 10 }),
+    .default({ ttl_minutes: 10, lock_currency: true, merchants: [] }),
   jit: z
     .object({
       /** Answer the issuer's real-time authorization webhook (Lithic ASA). */

@@ -47,6 +47,8 @@ export function setup(policy: unknown = POLICY, env: Config["env"] = {}) {
     name: adapter.name,
     kind: adapter.kind,
     closeCard: adapter.closeCard.bind(adapter),
+    freezeCard: adapter.freezeCard.bind(adapter),
+    unfreezeCard: adapter.unfreezeCard.bind(adapter),
     issueCard: async (req: Parameters<MockAdapter["issueCard"]>[0]) => {
       issued++;
       return adapter.issueCard(req);

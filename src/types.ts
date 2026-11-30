@@ -75,6 +75,8 @@ export interface IntentRecord {
   approved_by?: string;
   denied_by?: string;
   decision_note?: string;
+  /** Set when the policy denied this intent at submit: a strike against the agent (kill_switch.strikes). */
+  strike_at?: string;
   /** How the human decision arrived: cli, http or slack. */
   decided_via?: ApprovalChannel;
   /** Hash of the one-time code sent to the approver. The code itself is never stored. */
@@ -210,6 +212,12 @@ export interface CardReference {
    */
   jit_gated?: boolean;
   closed_at?: string;
+  /** Merchant category codes this card may be charged under (cards.merchants in policies.yaml). Empty or unset: any. */
+  mcc?: string[];
+  /** Set while the kill switch has the card frozen at the rail. */
+  frozen_at?: string;
+  /** Which halt froze it ("*" or "agent:<id>"), so resuming that halt unfreezes only its own cards. */
+  frozen_by?: string;
 }
 
 export interface CardDetails extends CardReference {
