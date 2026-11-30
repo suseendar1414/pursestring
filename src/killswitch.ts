@@ -12,10 +12,16 @@ export interface HaltRecord {
   reason: string;
   /** Who pulled it: a person's name, or "policy:loop_detection". */
   by: string;
-  via: ApprovalChannel | "loop_detector";
+  via: ApprovalChannel | "loop_detector" | "strikes";
   tripped_at: string;
-  /** For a loop-detection halt: the intents that looked like a loop. */
+  /** For a loop-detection or strikes halt: the intents that tripped it. */
   intent_ids?: string[];
+  /** Approvals that were still waiting when the halt tripped, denied by it. */
+  cancelled_intents?: string[];
+  /** Intents whose cards were frozen at the rail by this halt. */
+  frozen_cards?: string[];
+  /** Intents whose cards couldn't be frozen (the rail can't, or the call failed). The halt still declines their charges. */
+  freeze_failed?: string[];
   /** Hash of the one-time code sent to Slack or Discord; a terminal resume needs it when codes are required. */
   resume_code?: ApprovalCodeHash;
   resume_code_attempts?: number;
@@ -70,4 +76,23 @@ export function similarRecent(
   return Object.values(intents)
     .filter((r) => !r.action && new Date(r.created_at).getTime() >= since && similar(policy, r.intent, intent))
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+/** Whether a halt covers this agent: the global one, or the agent's own. */
+export function haltCovers(halt: HaltRecord, agentId: string): boolean {
+  return halt.scope === "all" || halt.agent_id === agentId.trim();
+}
+
+/**
+ * The agent's strikes inside the strikes window: intents the policy denied at submit. Strikes from before the agent
+ * was last resumed don't count, so a resumed agent starts clean.
+ */
+export function recentStrikes(policy: Policy, intents: Record<string, IntentRecord>, halts: Halts, agentId: string, now: Date): IntentRecord[] {
+  let since = now.getTime() - policy.kill_switch.strikes.window_minutes * 60_000;
+  for (const key of ["*", haltKey(agentId)]) {
+    const resumed = halts[key]?.resumed_at;
+    if (resumed) since = Math.max(since, new Date(resumed).getTime());
+  }
+  const id = agentId.trim();
+  return Object.values(intents).filter((r) => r.strike_at && r.intent.agent_id.trim() === id && new Date(r.strike_at).getTime() >= since);
 }

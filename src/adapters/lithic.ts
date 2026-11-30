@@ -87,4 +87,13 @@ export class LithicAdapter implements CardAdapter {
   async closeCard(ref: CardReference): Promise<void> {
     await this.call("PATCH", `/cards/${encodeURIComponent(ref.token)}`, { state: "CLOSED" });
   }
+
+  /** A PAUSED card declines every authorization until it is set back to OPEN. */
+  async freezeCard(ref: CardReference): Promise<void> {
+    await this.call("PATCH", `/cards/${encodeURIComponent(ref.token)}`, { state: "PAUSED" });
+  }
+
+  async unfreezeCard(ref: CardReference): Promise<void> {
+    await this.call("PATCH", `/cards/${encodeURIComponent(ref.token)}`, { state: "OPEN" });
+  }
 }

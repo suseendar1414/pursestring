@@ -9,6 +9,14 @@ export interface IssueCardRequest {
   /** Single-use cards close after one authorization; recurring cards stay merchant-locked. */
   single_use: boolean;
   memo: string;
+  /** Merchant category codes the card may be charged under, from cards.merchants. Rails that can, set them on the card. */
+  mcc?: string[];
+  /** Airwallex merchant brand IDs the card may be charged by, from cards.merchants. */
+  merchant_brand_ids?: string[];
+  /** Single-use cards: no authorization after this time (ISO 8601). Rails that can, set it on the card. */
+  valid_until?: string;
+  /** Refuse charges in any other currency than `currency`, on rails that can (cards.lock_currency). */
+  lock_currency?: boolean;
 }
 
 export interface PayoutRequest {
@@ -43,6 +51,10 @@ export interface CardAdapter {
   getCard(ref: CardReference): Promise<CardDetails>;
   /** Close a card so it can't be used again. Called when a single-use card's time is up. */
   closeCard?(ref: CardReference): Promise<void>;
+  /** Stop a card working without closing it. Called when the kill switch halts the card's agent. */
+  freezeCard?(ref: CardReference): Promise<void>;
+  /** Let a frozen card work again. Called when that halt is lifted. */
+  unfreezeCard?(ref: CardReference): Promise<void>;
   /** Payout rails: which payee field in policies.yaml holds this rail's destination. */
   readonly payeeField?: PayeeDestinationField;
   /** Payout rails: send the approved amount to the payee. Must be idempotent on intent_id. */

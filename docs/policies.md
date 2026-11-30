@@ -92,6 +92,10 @@ kill_switch:
     window_minutes: 10
     max_similar: 5
     amount_tolerance_percent: 10
+  strikes:
+    enabled: true                 # halt an agent whose purchases the policy keeps denying (see below)
+    max_denials: 5
+    window_minutes: 60
 
 agents:                           # verified agent identity (see below); off when no keys are listed
   # require_key: true             # refuse callers without a key (default: on once keys are listed)
@@ -101,6 +105,8 @@ routes: []                        # see "Rail routing" below
 
 cards:
   ttl_minutes: 10                 # single-use cards close this long after issue
+  lock_currency: true             # the card refuses other currencies, on rails that can (Airwallex)
+  merchants: []                   # per vendor: [{vendor, mcc: ["5734"], airwallex_brand_ids: [...]}] (see below)
 
 jit:
   enabled: true                   # answer the issuer's real-time authorization webhook
@@ -194,7 +200,11 @@ A halt stops an agent's spending at once, whatever was approved before it:
 
 - new intents are denied (rule `kill_switch`),
 - approved intents can't get a card or be paid (`halted` error), and a card already issued isn't handed out again,
-- real-time card authorizations decline (`halted`, sent to Lithic as `CARD_PAUSED`).
+- real-time card authorizations decline (`halted`, sent to Lithic as `CARD_PAUSED`),
+- the agent's live cards are frozen at the rail itself (Airwallex `INACTIVE`, Lithic and Privacy `PAUSED`), so a subscription card stops at the merchant too, even on a rail with no real-time hook,
+- approvals still waiting on a human are cancelled (denied by `kill_switch`), so nothing the agent asked for while it misbehaved can be waved through after the resume.
+
+`pursestring halts` and `GET /halts` list the frozen cards (`frozen_cards`), any card the rail couldn't freeze (`freeze_failed`, also in the audit log as `card_freeze_failed`; the halt still declines its real-time authorizations) and the cancelled approvals (`cancelled_intents`). Resuming unfreezes only the cards that halt froze, and only when no other halt still covers their agent: lifting one agent's halt under a global halt leaves its cards frozen. Cancelled approvals stay denied.
 
 Pull it by hand for one agent or for all of them:
 
@@ -219,6 +229,37 @@ kill_switch:
 ```
 
 "Near-identical" means the same agent, the same vendor domain, the same currency and amounts within the tolerance, compared in whole minor units. The intent that trips it is denied, the halt is written to the audit log with the IDs of the intents that looked like a loop, and Slack or Discord gets the resume command. Intents from before the last resume don't count, so resuming doesn't trip it again straight away.
+
+### Strikes
+
+An agent whose purchases the policy keeps denying (a blocked vendor, over the hard limit, no goal) is either confused or being steered by something it read. Strikes halt it, the same way loop detection does:
+
+```yaml
+kill_switch:
+  strikes:
+    enabled: true
+    max_denials: 5                # the 5th policy denial in the window halts the agent
+    window_minutes: 60
+```
+
+Only denials the policy makes at submit count. A human's denial doesn't (they can halt the agent themselves), nor do denials caused by a halt that's already in force, nor a re-check that failed because the policy changed. Denials from before the last resume don't count.
+
+## Card controls
+
+A card is capped at the approved amount. `cards.merchants` narrows what else it can be used for, per vendor:
+
+```yaml
+cards:
+  lock_currency: true             # default: the card refuses charges in other currencies (Airwallex)
+  merchants:
+    - vendor: pdfocr.io
+      mcc: ["5734", "7372"]       # merchant category codes the card may be charged under
+      airwallex_brand_ids: ["245e5003-58ec-540c-89a0-e148e54c2518"]   # GET /api/v1/issuing/merchant_brands?name=...
+```
+
+- **Airwallex** puts them on the card as authorization controls, so Airwallex itself declines anything else: `allowed_currencies`, `allowed_merchant_categories`, `allowed_merchant_brands.ids`, and for a single-use card `active_to`, set to the moment PurseString closes it (`cards.ttl_minutes`).
+- **Rails with real-time authorization** (Lithic ASA, `POST /jit/authorize`): PurseString declines a charge under any other category, or with no category, with `category_not_allowed` (`UNAUTHORIZED_MERCHANT` to Lithic).
+- Vendors not listed get no category lock. The controls are written to the audit log with the card (`card_issued.controls`).
 
 ## Verified agent identity
 

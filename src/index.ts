@@ -204,11 +204,14 @@ async function main() {
       const { gov } = build();
       const h = await gov.halt({ agent_id: values.agent, reason: values.reason ?? "halted from the terminal", by: values.by ?? process.env.USER ?? "cli", via: "cli" });
       console.log(`Spending halted for ${h.scope === "all" ? "all agents" : h.agent_id} since ${h.tripped_at}: ${h.reason}`);
+      if (h.frozen_cards?.length) console.log(`Froze ${h.frozen_cards.length} card(s) at the rail.`);
+      if (h.freeze_failed?.length) console.log(`Couldn't freeze the cards of ${h.freeze_failed.join(", ")} (see the audit log); the halt still declines their charges.`);
+      if (h.cancelled_intents?.length) console.log(`Cancelled ${h.cancelled_intents.length} approval(s) still waiting.`);
       return;
     }
     case "resume": {
       const { gov } = build();
-      const h = gov.resume({ agent_id: values.agent, by: values.by ?? process.env.USER ?? "cli", via: "cli", code: values.code });
+      const h = await gov.resume({ agent_id: values.agent, by: values.by ?? process.env.USER ?? "cli", via: "cli", code: values.code });
       console.log(`Spending resumed for ${h.scope === "all" ? "all agents" : h.agent_id}.`);
       return;
     }

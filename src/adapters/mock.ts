@@ -35,6 +35,7 @@ export class MockAdapter implements CardAdapter {
   readonly name = "mock";
   readonly kind = "card" as const;
   readonly closed = new Set<string>();
+  readonly frozen = new Set<string>();
 
   async issueCard(req: IssueCardRequest): Promise<CardDetails> {
     const token = `mock_${randomUUID()}`;
@@ -56,5 +57,13 @@ export class MockAdapter implements CardAdapter {
 
   async closeCard(ref: CardReference): Promise<void> {
     this.closed.add(ref.token);
+  }
+
+  async freezeCard(ref: CardReference): Promise<void> {
+    this.frozen.add(ref.token);
+  }
+
+  async unfreezeCard(ref: CardReference): Promise<void> {
+    this.frozen.delete(ref.token);
   }
 }

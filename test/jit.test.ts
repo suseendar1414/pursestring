@@ -118,3 +118,20 @@ test("Lithic ASA endpoint answers with the request token and an ASA result", asy
     server.close();
   }
 });
+
+test("cards.merchants: a card for a vendor with MCCs listed declines other merchant categories", async () => {
+  const policy = { ...POLICY, cards: { merchants: [{ vendor: "pdfocr.io", mcc: ["5734", "7372"] }] } };
+  const { gov, card, store, record } = await issued(policy);
+  assert.deepEqual(store.get(record.intent_id)!.card!.mcc, ["5734", "7372"]);
+  const food = gov.authorize({ card_token: card.token, amount: 15, merchant: "PDFOCR.IO", mcc: "5812" });
+  assert.equal(food.code, "category_not_allowed");
+  const none = gov.authorize({ card_token: card.token, amount: 15, merchant: "PDFOCR.IO" });
+  assert.equal(none.code, "category_not_allowed");
+  assert.equal(gov.authorize({ card_token: card.token, amount: 15, merchant: "PDFOCR.IO", mcc: "7372" }).code, "approved");
+});
+
+test("cards.merchants: vendors not listed get no category lock", async () => {
+  const policy = { ...POLICY, cards: { merchants: [{ vendor: "api.openai.com", mcc: ["5734"] }] } };
+  const { gov, card } = await issued(policy);
+  assert.equal(gov.authorize({ card_token: card.token, amount: 15, merchant: "PDFOCR.IO", mcc: "5812" }).code, "approved");
+});

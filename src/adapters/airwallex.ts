@@ -28,14 +28,22 @@ export interface AirwallexOptions extends AirwallexClientOptions {
   pollIntervalMs?: number;
 }
 
+/** The spec's date-time examples are "2018-10-31T00:00:00+0000": whole seconds, numeric UTC offset. */
+export function airwallexTime(iso: string): string {
+  return new Date(iso).toISOString().replace(/\.\d{3}Z$/, "+0000");
+}
+
 /** Spec limits on card metadata: up to 20 keys, key names up to 20 characters, values up to 150. */
 const META_VALUE_MAX = 150;
 
 /**
  * Airwallex Issuing virtual cards (https://www.airwallex.com/docs/issuing), issued in 50+ countries and capped in
  * the purchase's own currency. One-time spends get a SINGLE-use card limited to the approved amount per
- * transaction; approved recurring spends get a MULTIPLE-use card with a monthly cap. Airwallex can't lock a card to
- * one merchant, so a recurring card is only capped, not merchant-locked.
+ * transaction; approved recurring spends get a MULTIPLE-use card with a monthly cap. The approved terms go on the card
+ * as authorization controls, so Airwallex itself declines anything else: the currency (allowed_currencies), the
+ * merchant categories and merchant brands listed for the vendor under cards.merchants, and for a single-use card the
+ * time it stops working (active_to). Without a brand ID Airwallex can't tell one merchant from another in the same
+ * category, so a recurring card is then capped and category-locked, not merchant-locked.
  *
  * The create body is the virtual-card template from Airwallex's own AgentOS card-provisioning skill
  * (github.com/airwallex/airwallex-marketplace, plugins/airwallex-agentos/skills/card-provisioning) and the
@@ -124,6 +132,11 @@ export class AirwallexAdapter implements CardAdapter {
           // amount is a JSON number in major units (spec: IssuingSpendingLimit.amount, type number).
           limits: [{ amount: req.amount, interval: req.single_use ? "PER_TRANSACTION" : "MONTHLY" }],
         },
+        // Spec: absent or [] means "all allowed", so each is sent only when there is something to restrict.
+        ...(req.lock_currency ? { allowed_currencies: [req.currency.toUpperCase()] } : {}),
+        ...(req.mcc?.length ? { allowed_merchant_categories: req.mcc } : {}),
+        ...(req.merchant_brand_ids?.length ? { allowed_merchant_brands: { ids: req.merchant_brand_ids } } : {}),
+        ...(req.single_use && req.valid_until ? { active_to: airwallexTime(req.valid_until) } : {}),
       },
     };
 
@@ -154,8 +167,21 @@ export class AirwallexAdapter implements CardAdapter {
 
   /** Spec: "Update a Card" takes card_status, whose settable values are INACTIVE, ACTIVE and CLOSED. CLOSED is final. */
   async closeCard(ref: CardReference): Promise<void> {
+    await this.setStatus(ref, "CLOSED");
+  }
+
+  /** INACTIVE declines every authorization (CARD_INACTIVE) and can be undone, unlike CLOSED. */
+  async freezeCard(ref: CardReference): Promise<void> {
+    await this.setStatus(ref, "INACTIVE");
+  }
+
+  async unfreezeCard(ref: CardReference): Promise<void> {
+    await this.setStatus(ref, "ACTIVE");
+  }
+
+  private async setStatus(ref: CardReference, card_status: "ACTIVE" | "INACTIVE" | "CLOSED"): Promise<void> {
     await this.client.request("POST", `/api/v1/issuing/cards/${encodeURIComponent(ref.token)}/update`, {
-      body: { card_status: "CLOSED" },
+      body: { card_status },
     });
   }
 }
