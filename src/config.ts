@@ -103,6 +103,22 @@ const PolicySchema = z.object({
           window_minutes: z.number().positive().default(10),
         })
         .default({ enabled: true, max_intents: 20, window_minutes: 10 }),
+      /**
+       * Cash reserve: never let agents spend the company's cash below this floor. Checked against the live balance on
+       * the rail named in `source` (Airwallex today), less what PurseString has already approved but not yet seen
+       * charged (approved intents, unused card limits, payouts in flight), less the new spend. Off when unset.
+       */
+      reserve_floor: z
+        .object({
+          amount: z.number().nonnegative(),
+          /** The balance's currency. Spends in other currencies aren't checked against it (there's no FX here). */
+          currency: z.string().length(3).default("USD"),
+          /** Which configured rail's balance to read. */
+          source: z.enum(["airwallex", "airwallex_payouts"]).default("airwallex"),
+          /** Treat the balance as at most this much: the part of the company's cash agents may touch at all. */
+          ring_fence: z.number().positive().optional(),
+        })
+        .optional(),
     })
     .default({
       max_amount: 1000,
@@ -325,6 +341,26 @@ const PolicySchema = z.object({
         .refine((ks) => new Set(ks.map((k) => k.agent_id)).size === ks.length, { message: "each agent_id may be listed once" }),
     })
     .default({ keys: [] }),
+  /**
+   * Team budget pools shared by several agents: what any of them spends counts against the team's daily and monthly
+   * budget, so a team of agents can't each stay under its own limit while the team goes over. Checked under the same
+   * lock as the per-agent budget. An agent may be on more than one team; every team it is on must have room.
+   */
+  teams: z
+    .array(
+      z
+        .object({
+          name: z.string().trim().min(1),
+          agents: z.array(z.string().trim().min(1)).min(1),
+          daily_budget: z.number().positive().optional(),
+          monthly_budget: z.number().positive().optional(),
+          /** deny (default): the pool is a hard limit. require_approval: a human may approve past it. */
+          on_exceed: z.enum(["deny", "require_approval"]).default("deny"),
+        })
+        .refine((t) => t.daily_budget !== undefined || t.monthly_budget !== undefined, { message: "give daily_budget, monthly_budget or both" }),
+    )
+    .default([])
+    .refine((ts) => new Set(ts.map((t) => t.name)).size === ts.length, { message: "each team name may be used once" }),
   /** Pick a rail per purchase. First matching route wins; otherwise adapter.type. */
   routes: z.array(RouteSchema).default([]),
   cards: z

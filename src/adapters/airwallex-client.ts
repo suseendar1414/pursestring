@@ -119,6 +119,21 @@ export class AirwallexClient {
    * Call the API. A 401 means the token went stale early, so log in again and retry once; that is safe for writes
    * too, because every PurseString write carries a request_id that Airwallex dedupes on.
    */
+  /**
+   * Available balance in one currency, in major units, from GET /api/v1/balances/current (spec: "List all Current
+   * Balances", an array of { currency, available_amount, pending_amount, reserved_amount, total_amount }). A currency
+   * Airwallex doesn't list has nothing available: 0.
+   */
+  async availableBalance(currency: string): Promise<number> {
+    const rows = await this.request<{ currency?: string; available_amount?: number; account_type?: string }[]>("GET", "/api/v1/balances/current");
+    if (!Array.isArray(rows)) throw new Error("Airwallex balances answer wasn't a list.");
+    const cur = currency.toUpperCase();
+    const row = rows.find((r) => r.currency?.toUpperCase() === cur && (r.account_type ?? "cash") === "cash");
+    const amount = row?.available_amount ?? 0;
+    if (typeof amount !== "number" || !Number.isFinite(amount)) throw new Error(`Airwallex returned a non-numeric ${cur} balance.`);
+    return amount;
+  }
+
   async request<T>(method: "GET" | "POST", path: string, opts: { body?: unknown; query?: Record<string, string> } = {}): Promise<T> {
     const qs = opts.query ? `?${new URLSearchParams(opts.query).toString()}` : "";
     for (let attempt = 0; ; attempt++) {

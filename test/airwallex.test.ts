@@ -435,3 +435,11 @@ test("airwallex card: governance sends cards.merchants and the card's TTL to the
   assert.ok(Math.abs(activeTo - (before + 10 * 60_000)) < 5_000, "active_to is the card's TTL");
   assert.equal(card.expires_at!.slice(0, 19), new Date(activeTo).toISOString().slice(0, 19), "PurseString and Airwallex stop it at the same moment");
 });
+
+test("airwallex: the available balance comes from GET /api/v1/balances/current (the spec's example)", async () => {
+  const example = [{ account_type: "cash", available_amount: 100000, currency: "AUD", pending_amount: 50000, prepayment_amount: 0, reserved_amount: 0, total_amount: 150000 }];
+  const calls = stubFetch([on("GET", "/api/v1/balances/current", { body: example })]);
+  assert.equal(await cards().getBalance("aud"), 100000);
+  assert.equal(await payouts().getBalance("USD"), 0, "a currency Airwallex doesn't list has nothing available");
+  assert.equal(calls.filter((c) => c.url.endsWith("/balances/current")).length, 2);
+});
