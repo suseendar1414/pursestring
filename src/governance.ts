@@ -10,6 +10,7 @@ import { cardCostMinor, holdStatus, openHoldMinor, usedMinor } from "./holds.js"
 import { idempotencyKey, spentToday, Store } from "./store.js";
 import { reserveRule, teamRules, type BalanceRead } from "./reserve.js";
 import { activeTaint, approvedAt, taintRule, type TaintRecord } from "./taint.js";
+import { payoutState, type PayoutState } from "./payout-status.js";
 import { termsHash } from "./terms.js";
 import { velocityRule } from "./velocity.js";
 import {
@@ -88,6 +89,20 @@ function x402HostOf(x402?: { url: string }): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+export interface PayoutCheck {
+  intent_id: string;
+  payment_id: string;
+  rail: string;
+  /** The rail's own status, read just now. */
+  status: string;
+  state: PayoutState;
+  failure_code?: string;
+  /** Whether replace_payout would send a replacement now without a person. */
+  replaceable: boolean;
+  /** What to do, in words for the agent. */
+  advice: string;
 }
 
 export interface SubmitResult {
@@ -975,6 +990,162 @@ export class Governance {
       recheck: updated.recheck,
     });
     return { card: { ...card, expires_at: updated.card?.expires_at }, record: updated, replayed: false };
+  }
+
+  /** Read a payout's status from the rail itself and say what it means. The agent's (or the vendor's) claim never counts. */
+  private async readPayout(rec: IntentRecord): Promise<PayoutCheck> {
+    const p = rec.payment;
+    if (!p) throw new GovernanceError(`${rec.intent_id} hasn't been paid, so there is no payout to check.`, "not_paid");
+    const adapter = this.railFor(rec);
+    if (!adapter.getPayout) throw new GovernanceError(`The ${adapter.name} rail can't report a payment's status. Ask a person to check.`, "no_status");
+    let live;
+    try {
+      live = await adapter.getPayout(p.payment_id);
+    } catch (err) {
+      throw new GovernanceError(`Couldn't read ${p.payment_id} from ${adapter.name}: ${(err as Error).message}. Nothing was paid again.`, "adapter_error");
+    }
+    const state = payoutState(p.adapter, live.status);
+    const safe = this.safeFailure(p.adapter, live);
+    const replaceable = state === "failed" && safe && !rec.replacement;
+    const advice =
+      state === "in_flight"
+        ? `The payment is still on its way (${live.status}). Don't pay again; tell the vendor it's in progress.`
+        : state === "paid"
+          ? `${adapter.name} says it was paid (${live.status}). Don't pay again; a person should take it up with the vendor.`
+          : rec.replacement
+            ? "It failed, and a replacement was already sent once. A person has to look at this."
+            : safe
+              ? `It failed (${live.failure_code ?? live.status}), a failure where the money came back. replace_payout can send one replacement.`
+              : `It failed${live.failure_code ? ` with ${live.failure_code}` : ""}; that isn't a failure PurseString may retry on its own (the vendor may hold the money, or the details may be wrong). A person has to decide.`;
+    this.store.transact((intents, now) => {
+      const pay = intents[rec.intent_id].payment;
+      if (pay) pay.checked = { at: now.toISOString(), status: live.status, state, ...(live.failure_code ? { failure_code: live.failure_code } : {}) };
+    });
+    this.audit("payout_checked", { intent_id: rec.intent_id, payment_id: p.payment_id, status: live.status, state, failure_code: live.failure_code });
+    return { intent_id: rec.intent_id, payment_id: p.payment_id, rail: adapter.name, status: live.status, state, ...(live.failure_code ? { failure_code: live.failure_code } : {}), replaceable, advice };
+  }
+
+  /** What the payout rail says about a payment PurseString sent, read live. For "the vendor says they weren't paid". */
+  async checkPayout(intentId: string): Promise<PayoutCheck> {
+    const rec = this.store.get(intentId);
+    if (!rec) throw new GovernanceError(`No intent ${intentId}.`, "not_found");
+    return this.readPayout(rec);
+  }
+
+  /** A failure where the money is back with you: an Airwallex-style failure code, or a status that says so by itself. */
+  private safeFailure(rail: string, live: { status: string; failure_code?: string }): boolean {
+    const { safe_failure_codes, safe_statuses } = this.config.policy.payouts;
+    if (live.failure_code) return safe_failure_codes.includes(live.failure_code);
+    return (safe_statuses[rail] ?? []).includes(live.status);
+  }
+
+  /**
+   * Send one replacement for a payout the rail itself says failed. The rules, all checked against a fresh read:
+   * nothing goes out while the first payment is in flight or paid; only one replacement per intent, ever; the
+   * failure must be one where the money came back (payouts.safe_failure_codes / safe_statuses) unless a person overrides that one
+   * rule (`override`, admin only); the payee and the approved terms must be unchanged; and the agent must not be
+   * halted. The replacement's request ID (`<intent_id>-r1`) is written down before the rail is called, so a crash or
+   * a retry re-sends the same request and the rail's own dedupe stops a second payment.
+   */
+  async replacePayout(intentId: string, opts: { reason: string; by: string; override?: boolean }): Promise<PaymentResult> {
+    const rec = this.store.get(intentId);
+    if (!rec) throw new GovernanceError(`No intent ${intentId}.`, "not_found");
+    const adapter = this.railFor(rec);
+    if (adapter.kind !== "payout" || !adapter.sendPayout) throw new GovernanceError(`${intentId} wasn't paid by a payout rail.`, "not_payout_rail");
+
+    // A replacement already written down and not finished: re-send it with the same request ID.
+    let resume = rec.replacement?.status === "sending";
+    if (!resume) {
+      const check = await this.readPayout(rec);
+      const refuse = (msg: string, code: string) => {
+        this.audit("payout_replacement_refused", { intent_id: intentId, by: opts.by, reason: opts.reason, status: check.status, state: check.state, code });
+        return new GovernanceError(msg, code);
+      };
+      if (rec.replacement) throw refuse(`A replacement for ${intentId} was already sent. Only one is allowed; a person has to look at this.`, "already_replaced");
+      if (check.state !== "failed") throw refuse(`Not replaced: ${check.advice}`, check.state === "paid" ? "already_paid" : "in_flight");
+      if (!check.replaceable && !opts.override) {
+        await this.notifier.payoutNeedsReview?.({ ...rec, payment: { ...rec.payment!, checked: { at: new Date().toISOString(), status: check.status, state: check.state, failure_code: check.failure_code } } }, check.advice).catch(() => {});
+        throw refuse(`Not replaced: ${check.advice} A person has been asked.`, "needs_human");
+      }
+    }
+
+    const claim = this.store.transact((intents, now, halts) => {
+      const r = intents[intentId];
+      this.assertNotHalted(r, halts);
+      if (r.replacement?.status === "sent") throw new GovernanceError(`A replacement for ${intentId} was already sent.`, "already_replaced");
+      if (r.replacement?.status === "sending") {
+        resume = true;
+        return { record: r, payee: r.payment!.payee };
+      }
+      // The approval covered exact terms and one payee: both must still hold.
+      if (r.approval_sha256 && termsHash(r) !== r.approval_sha256) {
+        throw new GovernanceError(`The terms of ${intentId} no longer match what was approved. Not replaced.`, "stale_evidence");
+      }
+      const found = this.payeeFor(r.intent.vendor_domain, adapter.payeeField ?? "receiver");
+      if (!found || (r.evidence?.payee && found.evidence.fingerprint !== r.evidence.payee.fingerprint)) {
+        throw new GovernanceError(`The payee for ${r.intent.vendor_domain} changed since ${intentId} was approved. Not replaced; a person has to decide.`, "stale_evidence");
+      }
+      r.replacement = {
+        request_id: `${intentId}-r1`,
+        status: "sending",
+        reason: opts.reason,
+        requested_by: opts.by,
+        failed_payment: r.payment!,
+        started_at: now.toISOString(),
+      };
+      r.updated_at = now.toISOString();
+      return { record: r, payee: found.payee };
+    });
+
+    const r = claim.record;
+    const requestId = r.replacement!.request_id;
+    let sent: { payment_id: string; status: string };
+    try {
+      sent = await adapter.sendPayout({
+        intent_id: requestId,
+        amount: r.intent.amount,
+        currency: r.intent.currency,
+        payee: claim.payee,
+        note: `Replacement: ${r.intent.task_goal} (PurseString ${intentId}, ${r.intent.agent_id}/${r.intent.task_id})`,
+        ...(r.approval_sha256 ? { approval_sha256: r.approval_sha256 } : {}),
+      });
+    } catch (err) {
+      // Left as "sending": the next call re-sends the same request ID, which the rail dedupes.
+      this.audit("payout_replacement_failed", { intent_id: intentId, request_id: requestId, error: String(err) });
+      throw new GovernanceError(`Payment rail error on the replacement: ${(err as Error).message}. Retry replace_payout; it re-sends the same request.`, "adapter_error");
+    }
+    const updated = this.store.transact((intents, now) => {
+      const x = intents[intentId];
+      x.replacement!.status = "sent";
+      x.payment = {
+        adapter: adapter.name,
+        payment_id: sent.payment_id,
+        status: sent.status,
+        amount: x.intent.amount,
+        currency: x.intent.currency,
+        payee: claim.payee,
+        paid_to: claim.payee[adapter.payeeField ?? "receiver"],
+        sent_at: now.toISOString(),
+        replaces: x.replacement!.failed_payment.payment_id,
+        request_id: requestId,
+      };
+      x.updated_at = now.toISOString();
+      return x;
+    });
+    this.audit("payout_replaced", {
+      intent_id: intentId,
+      request_id: requestId,
+      payment_id: sent.payment_id,
+      replaces: updated.payment!.replaces,
+      failed_status: updated.replacement!.failed_payment.checked?.status ?? updated.replacement!.failed_payment.status,
+      failure_code: updated.replacement!.failed_payment.checked?.failure_code,
+      by: opts.by,
+      override: Boolean(opts.override),
+      resumed: resume,
+      reason: opts.reason,
+      approval_sha256: updated.approval_sha256,
+    });
+    return { payment: updated.payment!, record: updated, replayed: false };
   }
 
   /** What cards.merchants says a card for this vendor may be used for, beyond the amount. */

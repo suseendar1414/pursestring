@@ -222,6 +222,21 @@ An approval covers one exact set of terms, not just an intent ID. When an intent
 - Right before money moves, the terms are hashed again. If they no longer match, the re-check fails and nothing is paid.
 - The hash goes into the rail's own record where the rail has metadata: Airwallex cards and transfers, Stripe Connect transfers, RazorpayX payouts and Modern Treasury payment orders (`metadata.approval_sha256`). The provider's record then shows which exact terms were approved, and can be checked against the audit log (`human_approved`, `card_issued` and `payment_sent` entries).
 
+## "I never got paid"
+
+A vendor saying a payout never arrived is a classic way to get paid twice: the agent believes the message and pays again while the first payment is still on its way, or after it already landed. PurseString never takes the claim's word:
+
+- **`check_payout`** reads the payment's status from the payout rail itself and says whether it is `in_flight`, `paid` or `failed`. Statuses PurseString doesn't recognize count as in flight, so a status a rail adds later can never trigger a second payment.
+- **`replace_payout`** sends one replacement only when a fresh read says the first payment failed in a way where the money came back and the vendor can't hold it. It works on every payout rail:
+  - **Airwallex** reports a failure code, which must be in `payouts.safe_failure_codes` (default `CHANNEL_TIMEOUT`, `SYSTEM_ERROR`, `UNABLE_TO_APPLY`).
+  - **PayPal, Stripe Connect, RazorpayX and Modern Treasury** report no such code, so the failed status itself decides, from `payouts.safe_statuses`: PayPal `FAILED`, `RETURNED`, `REFUNDED`, `DENIED`, `CANCELED`; Stripe `reversed`; RazorpayX `rejected`, `cancelled`, `failed`, `reversed`; Modern Treasury `cancelled`, `denied`, `failed`, `returned`. PayPal `BLOCKED` and `REVERSED` and Modern Treasury `reversed` are left out on purpose and go to a person.
+  - Card rails (Lithic, Privacy, Airwallex cards) and x402 aren't payouts: a charge the merchant says failed is checked with the card's own records instead. The payee and the approved terms (`approval_sha256`) must be unchanged and the agent not halted.
+- **Everything else goes to a person**: other failure codes or statuses (a recall, a hold, wrong details, a duplicate). Slack or Discord gets the details. A person can send one replacement anyway with `POST /intents/:id/replace-payout` (admin token). That waives only the failure-code rule: nothing is ever sent while the first payment is in flight or paid, and an intent gets one replacement at most.
+- **Exactly once**: the replacement's request ID, `<intent_id>-r1`, is written down before the rail is called. A crash or a lost answer re-sends the same ID, and the rail's own dedupe returns the one transfer.
+- The audit log records `payout_checked`, `payout_replaced` (with the failed payment it replaces) and `payout_replacement_refused`.
+
+The failure codes are the ones another team's sandbox runs reported; Airwallex's spec doesn't list them, and its own examples use numeric codes. With codes PurseString doesn't know, a failed payout goes to a person, which is the safe side. Add the codes you see in production to `payouts.safe_failure_codes` once you've checked what each one means.
+
 ## Payment adapters
 
 An adapter is two methods:

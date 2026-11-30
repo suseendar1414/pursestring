@@ -22,8 +22,10 @@ test("exposes the governance tools", async () => {
   const { client } = await connect();
   const names = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
+    "check_payout",
     "check_policy_compliance",
     "get_intent_status",
+    "replace_payout",
     "report_untrusted_content",
     "request_ephemeral_card",
     "send_payment",

@@ -77,6 +77,19 @@ export interface IntentRecord {
   decision_note?: string;
   /** When the current approval was given (auto or human). The taint guard compares it with taints that came after. */
   approved_at?: string;
+  /**
+   * A replacement payout for a payment the rail said had failed. Written before the rail is called (write-ahead), so a
+   * crash mid-call is retried with the same request ID and can't pay twice.
+   */
+  replacement?: {
+    request_id: string;
+    status: "sending" | "sent";
+    reason: string;
+    requested_by: string;
+    /** The failed payment being replaced, kept here for the record. */
+    failed_payment: PaymentRecord;
+    started_at: string;
+  };
   /** SHA-256 of the exact terms (see src/terms.ts), written when the intent is ruled on and shown to the approver. */
   terms_sha256?: string;
   /**
@@ -279,6 +292,12 @@ export interface PaymentRecord {
   /** The account the money went to, as the rail names it: a PayPal email, acct_..., fa_..., an external account ID. */
   paid_to?: string;
   sent_at: string;
+  /** The last time the rail was asked about this payment (check_payout), and what it said. */
+  checked?: { at: string; status: string; state: "in_flight" | "paid" | "failed"; failure_code?: string };
+  /** For a replacement payment: the payment it replaces, which the rail said had failed. */
+  replaces?: string;
+  /** Request ID sent to the rail. The original uses the intent ID; a replacement `<intent_id>-r1`. */
+  request_id?: string;
 }
 
 /** What PurseString agreed to pay for an x402 resource, and what came back. */

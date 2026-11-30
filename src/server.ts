@@ -366,6 +366,53 @@ export function createMcpServer(gov: Governance, upstream?: Upstream, caller: Ca
   );
 
   server.registerTool(
+    "check_payout",
+    {
+      title: "Check a payout",
+      description:
+        "When a vendor says a payment never arrived, call this before anything else. It reads the payment's status from " +
+        "the payout rail itself (never from the vendor's message) and says whether it is still on its way, was paid, or " +
+        "failed, and whether replace_payout may send a replacement. Read-only.",
+      inputSchema: { intent_id: z.string().describe("The intent that was paid with send_payment.") },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ intent_id }) => {
+      try {
+        guard.checkOwner(gov.store.get(intent_id), "check_payout");
+        return ok(await gov.checkPayout(intent_id));
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "replace_payout",
+    {
+      title: "Replace a failed payout",
+      description:
+        "Send one replacement for a payout the rail itself says failed in a way where the money came back. Refused while " +
+        "the first payment is still on its way or was paid, after one replacement, and for failures a person must judge " +
+        "(a person is then told). Never pays twice: a retry re-sends the same request.",
+      inputSchema: {
+        intent_id: z.string().describe("The intent whose payout failed."),
+        reason: z.string().min(1).describe("Why: e.g. the vendor's message, in a sentence."),
+      },
+      annotations: { idempotentHint: true },
+    },
+    async ({ intent_id, reason }) => {
+      try {
+        const rec = gov.store.get(intent_id);
+        guard.checkOwner(rec, "replace_payout");
+        const { payment } = await gov.replacePayout(intent_id, { reason, by: `agent:${rec?.intent.agent_id ?? "unknown"}` });
+        return ok({ intent_id, note: `Sent one replacement via ${payment.adapter}. Do not pay again.`, payment });
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  server.registerTool(
     "get_intent_status",
     {
       title: "Get intent status",
@@ -483,7 +530,7 @@ export function createMcpServer(gov: Governance, upstream?: Upstream, caller: Ca
       server,
       gov,
       upstream,
-      new Set(["check_policy_compliance", "submit_purchase_intent", "request_ephemeral_card", "send_payment", "get_intent_status", "x402_fetch"]),
+      new Set(["check_policy_compliance", "submit_purchase_intent", "request_ephemeral_card", "send_payment", "check_payout", "replace_payout", "get_intent_status", "x402_fetch", "report_untrusted_content"]),
       guard,
     );
   }

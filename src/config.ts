@@ -5,6 +5,22 @@ import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 
+/**
+ * Failed payout statuses where the money is back with you, per rail. Left out on purpose, so they go to a person:
+ * PayPal BLOCKED and REVERSED, and Modern Treasury reversed (held or pulled back, not plainly returned). Airwallex
+ * reports a failure code instead, checked against safe_failure_codes.
+ */
+const DEFAULT_SAFE_STATUSES: Record<string, string[]> = {
+  // Payout item transaction_status. RETURNED: unclaimed for 30 days and sent back. REFUNDED: refunded to the sender.
+  paypal: ["FAILED", "RETURNED", "REFUNDED", "DENIED", "CANCELED"],
+  // Our reading of a Stripe transfer: reversed in full, so the funds are back in the platform balance.
+  stripe_connect: ["reversed"],
+  // Payout statuses: rejected and cancelled never left; failed and reversed are credited back to the account.
+  razorpayx: ["rejected", "cancelled", "failed", "reversed"],
+  // Payment order statuses: cancelled and denied never left; failed and returned came back.
+  modern_treasury: ["cancelled", "denied", "failed", "returned"],
+};
+
 export const RAILS = [
   "mock",
   "lithic",
@@ -379,6 +395,22 @@ const PolicySchema = z.object({
       x402_responses: z.boolean().default(true),
     })
     .default({ enabled: true, mode: "require_approval", window_minutes: 60, scope: "agent", x402_responses: true }),
+  /** When a vendor says a payout never arrived (check_payout, replace_payout). */
+  payouts: z
+    .object({
+      /**
+       * Failure codes after which one replacement may be sent without a person: infrastructure faults where the
+       * money came back and the vendor can't hold it. Anything else (a recall, a return, bad details, a duplicate)
+       * goes to a person. Airwallex failure.code values.
+       */
+      safe_failure_codes: z.array(z.string().min(1)).default(["CHANNEL_TIMEOUT", "SYSTEM_ERROR", "UNABLE_TO_APPLY"]),
+      /**
+       * Per payout rail, the failed statuses that by themselves mean the money never left or came back, for rails
+       * that report no failure code. A failed payout with any other status goes to a person.
+       */
+      safe_statuses: z.record(z.string(), z.array(z.string().min(1))).default(DEFAULT_SAFE_STATUSES),
+    })
+    .default({ safe_failure_codes: ["CHANNEL_TIMEOUT", "SYSTEM_ERROR", "UNABLE_TO_APPLY"], safe_statuses: DEFAULT_SAFE_STATUSES }),
   /** Pick a rail per purchase. First matching route wins; otherwise adapter.type. */
   routes: z.array(RouteSchema).default([]),
   cards: z

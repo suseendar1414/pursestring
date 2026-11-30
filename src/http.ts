@@ -139,6 +139,7 @@ function bearerOk(req: IncomingMessage, token: string | undefined): boolean {
  *   GET  /demo, /demo/api/*            public demo with its own throwaway state (PURSESTRING_DEMO=1 only)
  *   GET  /intents?status=pending_approval   list intents          (admin token)
  *   POST /intents/:id/approve|deny     human decision             (admin token)
+ *   POST /intents/:id/replace-payout   one replacement for a failed payout, by a person (admin token)
  *   POST /jit/lithic                   Lithic Auth Stream Access   (LITHIC_WEBHOOK_SECRET signature)
  *   POST /webhooks/lithic              Lithic events: refunds, captures, reversals (LITHIC_EVENTS_SECRET signature)
  *   POST /refunds                      record a refund by hand or from another rail (admin token)
@@ -395,6 +396,13 @@ export function startHttp(
       if (url.pathname.startsWith("/intents")) {
         if (!bearerOk(req, adminToken)) {
           return send(res, 401, { error: adminToken ? "unauthorized" : "set PURSESTRING_ADMIN_TOKEN to enable the approval API" });
+        }
+        const rp = url.pathname.match(/^\/intents\/([\w-]+)\/replace-payout$/);
+        if (rp && req.method === "POST") {
+          // A person may waive the safe-failure rule; never the others (nothing in flight or paid, one replacement).
+          const body = ((await readJson(req)) ?? {}) as { by?: string; reason?: string };
+          const { payment } = await gov.replacePayout(rp[1], { reason: body.reason ?? "replaced by a person", by: body.by ?? "http-admin", override: true });
+          return send(res, 200, { intent_id: rp[1], payment });
         }
         const m = url.pathname.match(/^\/intents\/([\w-]+)\/(approve|deny)$/);
         if (m && req.method === "POST") {

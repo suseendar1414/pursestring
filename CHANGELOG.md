@@ -13,6 +13,10 @@
 
 - **`approval_sha256`.** Every intent's exact terms (agent, task, vendor, amount in minor units, currency, recurrence, rail, payee, x402 `payTo`, PayPal tool arguments) are hashed when it is ruled on. An approval binds to that hash, it is checked again right before money moves, and one changed cent refuses the payment. Approvers can name the hash they saw (Slack button, `pursestring approve --terms`, `POST /intents/:id/approve`); a different hash approves nothing. The hash is written into Airwallex, Stripe Connect, RazorpayX and Modern Treasury metadata, so the provider's own record shows what was approved.
 
+### "I never got paid"
+
+- **`check_payout`** and **`replace_payout`** MCP tools. The payout's status is read from the rail, never from the vendor's message. One replacement is sent only for a failure where the money came back (Airwallex: `payouts.safe_failure_codes`; PayPal, Stripe Connect, RazorpayX, Modern Treasury: `payouts.safe_statuses`), never while the first payment is in flight or paid, under a deterministic request ID (`<intent_id>-r1`) written down first. Anything else goes to a person, who can override the failure-code rule with `POST /intents/:id/replace-payout`.
+
 ### Taint guard
 
 - **`taint`** (on by default). After an agent reads untrusted content, its spends need a human for `window_minutes` (or are refused with `mode: deny`), and approvals given before the content was read are asked again before money moves. Marks come from `x402_fetch` answers (further x402 calls to the same host are exempt), the new `report_untrusted_content` MCP tool, and `POST /taint` for gateways.

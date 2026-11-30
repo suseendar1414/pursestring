@@ -27,6 +27,8 @@ export interface Notifier {
   refundRecorded?(notice: RefundNotice): Promise<void>;
   /** Spending was halted, by a person or by loop detection. `code` is the one-time code a terminal resume needs. */
   killSwitchTripped?(halt: HaltRecord, extras?: ApprovalRequestExtras): Promise<void>;
+  /** A vendor says a payout never arrived and the rail's own record says a person must decide. */
+  payoutNeedsReview?(rec: IntentRecord, why: string): Promise<void>;
 }
 
 /** The JSON sent to REFUND_WEBHOOK_URL. Stable field names: other systems parse this. */
@@ -202,6 +204,34 @@ export class WebhookNotifier implements Notifier {
     if (jobs.length === 0) this.log(`[pursestring] ${title.replace(/:[a-z_]+: /, "")}: ${halt.reason}`);
     const results = await Promise.allSettled(jobs);
     for (const r of results) if (r.status === "rejected") this.log(`[pursestring] kill-switch notification failed: ${r.reason}`);
+  }
+
+  async payoutNeedsReview(rec: IntentRecord, why: string): Promise<void> {
+    const p = rec.payment;
+    const title = `:mag: Payout needs a person: ${formatMoney(rec.intent.amount, rec.intent.currency)} to ${rec.intent.vendor_domain}`;
+    const lines = [
+      `*Agent:* ${rec.intent.agent_id}   *Task:* ${rec.intent.task_id}   *Intent:* ${rec.intent_id}`,
+      `*Payment:* ${p?.payment_id ?? "?"} on ${p?.adapter ?? rec.rail}, status ${p?.checked?.status ?? p?.status ?? "?"}${p?.checked?.failure_code ? ` (${p.checked.failure_code})` : ""}`,
+      `*Why it's yours:* ${why}`,
+      `Check with ${p?.adapter ?? "the rail"} and the vendor. To send one replacement anyway: \`POST /intents/${rec.intent_id}/replace-payout\` with the admin token.`,
+    ];
+    const jobs: Promise<void>[] = [];
+    const { slackWebhookUrl, discordWebhookUrl } = this.config.env;
+    if (slackWebhookUrl) {
+      jobs.push(
+        post(slackWebhookUrl, {
+          text: title,
+          blocks: [
+            { type: "section", text: { type: "mrkdwn", text: `*${title}*` } },
+            { type: "section", text: { type: "mrkdwn", text: lines.join("\n") } },
+          ],
+        }),
+      );
+    }
+    if (discordWebhookUrl) jobs.push(post(discordWebhookUrl, { content: [title.replace(":mag:", "🔍"), ...lines].join("\n").replace(/\*/g, "**") }));
+    if (jobs.length === 0) this.log(`[pursestring] ${title.replace(/:[a-z_]+: /, "")}: ${why}`);
+    const results = await Promise.allSettled(jobs);
+    for (const r of results) if (r.status === "rejected") this.log(`[pursestring] payout review notification failed: ${r.reason}`);
   }
 
   /**
