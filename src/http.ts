@@ -8,6 +8,7 @@ import { formatMoney, toMajor } from "./money.js";
 import { OAuthServer } from "./oauth.js";
 import { verifyStandardWebhook } from "./webhooks.js";
 import { handleDemo, type Demo } from "./demo.js";
+import { decideRemoteAuth, NonceGuard, remoteAuthAnswer, type AirwallexRemoteAuthPayload } from "./airwallex-remote-auth.js";
 import { approvalPage, registrationPage } from "./passkey-pages.js";
 import type { AssertionResponse, RegistrationResponse } from "./webauthn.js";
 import type { Upstream } from "./paypal-mcp.js";
@@ -36,6 +37,7 @@ const LITHIC_RESULT: Record<AuthorizationCode, string> = {
   already_used: "VELOCITY_EXCEEDED",
   merchant_mismatch: "UNAUTHORIZED_MERCHANT",
   category_not_allowed: "UNAUTHORIZED_MERCHANT",
+  currency_not_allowed: "UNAUTHORIZED_MERCHANT",
   card_expired: "CARD_PAUSED",
   intent_not_active: "CARD_PAUSED",
   unknown_card: "CARD_PAUSED",
@@ -154,6 +156,7 @@ function bearerOk(req: IncomingMessage, token: string | undefined): boolean {
  *   POST /intents/:id/approve|deny     human decision             (admin token)
  *   POST /intents/:id/replace-payout   one replacement for a failed payout, by a person (admin token)
  *   POST /jit/lithic                   Lithic Auth Stream Access   (LITHIC_WEBHOOK_SECRET signature)
+ *   POST /jit/airwallex                Airwallex Issuing remote authorization (AIRWALLEX_REMOTE_AUTH_SECRET signature)
  *   POST /webhooks/lithic              Lithic events: refunds, captures, reversals (LITHIC_EVENTS_SECRET signature)
  *   POST /refunds                      record a refund by hand or from another rail (admin token)
  *   POST /settlements                  record a capture or released hold from another rail (admin token)
@@ -188,6 +191,7 @@ export function startHttp(
   }
 
   const keys = agentKeysFor(gov.config);
+  const awxNonces = new NonceGuard();
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
@@ -239,6 +243,28 @@ export function startHttp(
           transaction_id: body.token,
         });
         return send(res, 200, { token: body.token, result: LITHIC_RESULT[decision.code] });
+      }
+
+      // Airwallex asks before every charge on a PurseString card. Anything that isn't a genuine, readable request is
+      // declined; set default_action DECLINED in Airwallex too, so a timeout fails closed as well.
+      if (url.pathname === "/jit/airwallex" && req.method === "POST") {
+        if (!gov.config.policy.jit.enabled) return send(res, 404, { error: "jit disabled in policy" });
+        const secret = gov.config.env.airwallexRemoteAuthSecret;
+        if (!secret) return send(res, 503, { error: "set AIRWALLEX_REMOTE_AUTH_SECRET (the remote auth shared secret) to enable /jit/airwallex" });
+        const raw = await readRaw(req);
+        const problem = awxNonces.check(secret, req.headers);
+        if (problem) {
+          gov.audit("remote_auth_refused", { rail: "airwallex", error: problem });
+          return send(res, 401, { response_status: "DECLINED", status_reason: problem });
+        }
+        let payload: AirwallexRemoteAuthPayload = {};
+        try {
+          payload = JSON.parse(raw) as AirwallexRemoteAuthPayload;
+        } catch {
+          return send(res, 200, remoteAuthAnswer({}, false, "Unreadable request: not JSON."));
+        }
+        const { answer } = decideRemoteAuth(payload, (r) => gov.authorize(r));
+        return send(res, 200, answer);
       }
 
       if (url.pathname === "/webhooks/lithic" && req.method === "POST") {
