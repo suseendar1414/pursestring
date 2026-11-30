@@ -8,6 +8,8 @@ import { formatMoney, toMajor } from "./money.js";
 import { OAuthServer } from "./oauth.js";
 import { verifyStandardWebhook } from "./webhooks.js";
 import { handleDemo, type Demo } from "./demo.js";
+import { approvalPage, registrationPage } from "./passkey-pages.js";
+import type { AssertionResponse, RegistrationResponse } from "./webauthn.js";
 import type { Upstream } from "./paypal-mcp.js";
 import { createMcpServer, VERSION } from "./server.js";
 
@@ -121,6 +123,17 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
 }
 
+function sendHtml(res: ServerResponse, html: string) {
+  res
+    .writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Frame-Options": "DENY",
+      "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+    })
+    .end(html);
+}
+
 function bearerOf(req: IncomingMessage): string {
   return (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
 }
@@ -147,6 +160,8 @@ function bearerOk(req: IncomingMessage, token: string | undefined): boolean {
  *   POST /slack/actions                Slack Approve/Deny buttons  (SLACK_SIGNING_SECRET signature)
  *   POST /jit/authorize                generic real-time authorization for other rails (admin token)
  *   POST /taint                        mark an agent as having read untrusted content (admin token)
+ *   GET  /approve/:id                  passkey approval page; POST /approve/:id takes the signature (approvals.passkeys)
+ *   GET  /passkeys                     register an approver's passkey; POST /passkeys/options, /passkeys (admin token)
  *   /.well-known/*, /oauth/*           OAuth sign-in for remote MCP clients (when PURSESTRING_PUBLIC_URL is set)
  * With agents.keys in policies.yaml, a caller proves its agent_id with X-PurseString-Agent-Key: <key>, or by sending
  * the agent key as the bearer token, which also counts as signed in.
@@ -384,6 +399,37 @@ export function startHttp(
         const body = ((await readJson(req)) ?? {}) as { agent_id?: string; task_id?: string; source?: string; url?: string; by?: string };
         if (!body.agent_id || !body.source) return send(res, 400, { error: "agent_id and source are required" });
         return send(res, 200, gov.reportTaint({ agent_id: body.agent_id, task_id: body.task_id, source: body.source, url: body.url, reported_by: body.by ?? "http-admin" }));
+      }
+
+      // Passkey approvals. The approval routes need no token: the passkey signature over the terms hash is the
+      // credential, and the page only shows an intent to someone who already has its id.
+      const ap = url.pathname.match(/^\/approve\/([\w-]+)(\/options)?$/);
+      if (ap && gov.config.policy.approvals.passkeys.enabled) {
+        if (req.method === "GET" && !ap[2]) return sendHtml(res, approvalPage(ap[1]));
+        if (req.method === "GET") return send(res, 200, gov.passkeyApprovalOptions(ap[1]));
+        if (req.method === "POST" && !ap[2]) {
+          const body = ((await readJson(req)) ?? {}) as Partial<AssertionResponse>;
+          if (!body.id || !body.authenticatorData || !body.clientDataJSON || !body.signature) {
+            return send(res, 400, { error: "id, authenticatorData, clientDataJSON and signature are required" });
+          }
+          const rec = gov.approveWithPasskey(ap[1], body as AssertionResponse);
+          return send(res, 200, { intent_id: rec.intent_id, status: rec.status, approved_by: rec.approved_by, approval_sha256: rec.approval_sha256 });
+        }
+      }
+      if (url.pathname.startsWith("/passkeys") && gov.config.policy.approvals.passkeys.enabled) {
+        if (url.pathname === "/passkeys" && req.method === "GET") return sendHtml(res, registrationPage());
+        if (req.method === "POST" && (url.pathname === "/passkeys" || url.pathname === "/passkeys/options")) {
+          if (!bearerOk(req, adminToken)) {
+            return send(res, 401, { error: adminToken ? "unauthorized" : "set PURSESTRING_ADMIN_TOKEN to register passkeys" });
+          }
+          const body = ((await readJson(req)) ?? {}) as { approver?: string } & Partial<RegistrationResponse>;
+          if (!body.approver) return send(res, 400, { error: "approver is required" });
+          if (url.pathname === "/passkeys/options") return send(res, 200, gov.passkeyRegistrationOptions(body.approver));
+          if (!body.id || !body.attestationObject || !body.clientDataJSON) {
+            return send(res, 400, { error: "id, attestationObject and clientDataJSON are required" });
+          }
+          return send(res, 200, gov.registerPasskey(body.approver, body as RegistrationResponse));
+        }
       }
 
       if (url.pathname === "/halts" && req.method === "GET") {

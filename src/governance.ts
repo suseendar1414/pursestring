@@ -5,13 +5,25 @@ import type { Notifier, RefundNotice } from "./notify.js";
 import { activeHalt, haltCovers, haltKey, recentStrikes, similarRecent, type HaltRecord, type Halts } from "./killswitch.js";
 import { domainMatches, evaluate, evaluateToolCall, normalizeDomain, routeRail, toolCallAmount, vendorLabel, withRule } from "./policy.js";
 import { createHash } from "node:crypto";
-import { exponent, formatMinor, isWholeMinor, toMajor, toMinor } from "./money.js";
+import { exponent, formatMinor, formatMoney, isWholeMinor, toMajor, toMinor } from "./money.js";
 import { cardCostMinor, holdStatus, openHoldMinor, usedMinor } from "./holds.js";
 import { idempotencyKey, spentToday, Store } from "./store.js";
 import { reserveRule, teamRules, type BalanceRead } from "./reserve.js";
 import { activeTaint, approvedAt, taintRule, type TaintRecord } from "./taint.js";
 import { payoutState, type PayoutState } from "./payout-status.js";
-import { termsHash } from "./terms.js";
+import { termsHash, termsOf } from "./terms.js";
+import {
+  b64url,
+  COSE_ALGS,
+  newChallenge,
+  PasskeyStore,
+  termsChallenge,
+  verifyAssertion,
+  verifyRegistration,
+  type AssertionResponse,
+  type RegistrationResponse,
+  type StoredPasskey,
+} from "./webauthn.js";
 import { velocityRule } from "./velocity.js";
 import {
   atomicToCents,
@@ -160,6 +172,8 @@ export interface DecideOptions {
   code?: string;
   /** The terms hash the approver was shown. When given, the approval only goes through if the terms still hash to it. */
   terms_sha256?: string;
+  /** A verified passkey assertion over terms_sha256 (approveWithPasskey only). */
+  signature?: NonNullable<IntentRecord["approval_signature"]>;
 }
 
 /** A real-time authorization request from a card issuer: "merchant X wants $45 on card Y. Approve?" */
@@ -367,7 +381,7 @@ export class Governance {
         agent_id: record.intent.agent_id,
         taint,
       });
-      if (failed.code === "pending_approval") await this.notifier.approvalRequested(record, { code: failed.approvalCode });
+      if (failed.code === "pending_approval") await this.notifier.approvalRequested(record, { code: failed.approvalCode, page_url: this.approvalPageUrl(record.intent_id) });
       throw failed;
     }
     return out;
@@ -730,7 +744,7 @@ export class Governance {
         evidence: record.evidence,
         terms_sha256: record.terms_sha256,
       });
-      if (record.status === "pending_approval") await this.notifier.approvalRequested(record, { code: approvalCode });
+      if (record.status === "pending_approval") await this.notifier.approvalRequested(record, { code: approvalCode, page_url: this.approvalPageUrl(record.intent_id) });
     }
     if (tripped) await this.afterHalt(tripped, resumeCode);
     return result;
@@ -1923,6 +1937,17 @@ export class Governance {
         }
       }
       const terms = termsHash(r);
+      // A signature only counts when approveWithPasskey just verified this very object; no caller can claim one.
+      const passkeyOk = opts.signature !== undefined && opts.signature === this.verifiedSignature;
+      if ((opts.via === "passkey" || opts.signature) && !passkeyOk) {
+        throw new GovernanceError("Passkey approvals go through approveWithPasskey.", "bad_passkey");
+      }
+      if (approve && this.config.policy.approvals.passkeys.required && !passkeyOk) {
+        throw new GovernanceError(
+          `Approvals need a passkey (approvals.passkeys.required). Approve ${intentId} on its approval page: ${this.approvalPageUrl(intentId) ?? "/approve/" + intentId}. Denying works from anywhere.`,
+          "passkey_required",
+        );
+      }
       if (approve) {
         // The terms written down when the intent was ruled on are what the approver was shown.
         if (r.terms_sha256 && r.terms_sha256 !== terms) {
@@ -1945,6 +1970,7 @@ export class Governance {
         r.approved_by = by;
         r.approval_sha256 = terms;
         r.approved_at = now.toISOString();
+        if (opts.signature) r.approval_signature = opts.signature;
       } else r.denied_by = by;
       r.decision_note = note;
       r.decided_via = opts.via;
@@ -1970,8 +1996,171 @@ export class Governance {
       // The approver's process may run a different policy than the one that ruled on the intent: both are on record.
       decided_under_policy_hash: out.rec.evidence?.policy_hash,
       ...(approve ? { approval_sha256: out.rec.approval_sha256 } : {}),
+      ...(approve && opts.signature ? { approval_signature: opts.signature } : {}),
     });
     return out.rec;
+  }
+
+  // ---------- passkey approvals (see src/webauthn.ts) ----------
+
+  private _passkeys?: PasskeyStore;
+  private verifiedSignature?: NonNullable<IntentRecord["approval_signature"]>;
+  private get passkeys(): PasskeyStore {
+    return (this._passkeys ??= new PasskeyStore(this.config.homeDir));
+  }
+  private readonly registrations = new Map<string, { challenge: Uint8Array; expires: number }>();
+
+  /** The relying party passkeys are bound to: PURSESTRING_PUBLIC_URL's origin and host. */
+  private passkeyRp(): { origin: string; rpId: string } {
+    if (!this.config.policy.approvals.passkeys.enabled) throw new GovernanceError("Passkey approvals are off (approvals.passkeys.enabled).", "passkeys_disabled");
+    const pub = this.config.env.publicUrl;
+    if (!pub) throw new GovernanceError("Passkey approvals need PURSESTRING_PUBLIC_URL, the https address the approval page is served at.", "passkeys_unconfigured");
+    const u = new URL(pub);
+    return { origin: u.origin, rpId: u.hostname };
+  }
+
+  /** The approval page for an intent, when passkey approvals are set up. */
+  approvalPageUrl(intentId: string): string | undefined {
+    const pub = this.config.env.publicUrl;
+    if (!this.config.policy.approvals.passkeys.enabled || !pub) return undefined;
+    return `${new URL(pub).origin}/approve/${encodeURIComponent(intentId)}`;
+  }
+
+  /** Options for navigator.credentials.create(): register a passkey for an approver. Admin only (the caller checks). */
+  passkeyRegistrationOptions(approver: string) {
+    const { rpId } = this.passkeyRp();
+    const name = approver.trim();
+    if (!name) throw new GovernanceError("Name the approver.", "bad_request");
+    const challenge = newChallenge();
+    this.registrations.set(name, { challenge, expires: Date.now() + 5 * 60_000 });
+    return {
+      challenge: b64url.encode(challenge),
+      rp: { id: rpId, name: "PurseString" },
+      user: { id: b64url.encode(newChallenge().slice(0, 16)), name, displayName: name },
+      pubKeyCredParams: COSE_ALGS.map((alg) => ({ type: "public-key", alg })),
+      authenticatorSelection: { userVerification: "required", residentKey: "preferred" },
+      attestation: "none",
+      timeout: 120_000,
+    };
+  }
+
+  registerPasskey(approver: string, response: RegistrationResponse): Omit<StoredPasskey, "public_key_pem"> {
+    const rp = this.passkeyRp();
+    const name = approver.trim();
+    const pending = this.registrations.get(name);
+    this.registrations.delete(name);
+    if (!pending || pending.expires < Date.now()) throw new GovernanceError("No registration in progress for that approver, or it took too long. Start again.", "bad_request");
+    let pk: StoredPasskey;
+    try {
+      pk = verifyRegistration(response, { ...rp, challenge: pending.challenge, approver: name });
+    } catch (err) {
+      throw new GovernanceError(`Passkey registration failed: ${(err as Error).message}`, "bad_passkey");
+    }
+    this.passkeys.add(pk);
+    this.audit("passkey_registered", { approver: name, credential_id: pk.id, alg: pk.alg, public_key_pem: pk.public_key_pem });
+    const { public_key_pem: _p, ...shown } = pk;
+    return shown;
+  }
+
+  /** What the approval page shows, and the options for navigator.credentials.get(): the challenge is the terms hash. */
+  passkeyApprovalOptions(intentId: string) {
+    const { rpId } = this.passkeyRp();
+    const rec = this.store.get(intentId);
+    if (!rec) throw new GovernanceError(`No intent ${intentId}.`, "not_found");
+    const terms = termsHash(rec);
+    return {
+      intent_id: intentId,
+      status: rec.status,
+      terms_sha256: terms,
+      terms: termsOf(rec),
+      summary: {
+        agent: rec.intent.agent_id,
+        task: rec.intent.task_id,
+        goal: rec.intent.task_goal,
+        vendor: rec.intent.vendor_domain,
+        amount: rec.intent.amount,
+        amount_text: formatMoney(rec.intent.amount, rec.intent.currency),
+        currency: rec.intent.currency.toUpperCase(),
+        recurring: rec.intent.is_recurring,
+        rail: rec.rail,
+        pays_to: rec.evidence?.payee?.destination ?? rec.x402?.pay_to,
+        why: rec.evaluation.summary,
+      },
+      publicKey: {
+        challenge: b64url.encode(termsChallenge(terms)),
+        rpId,
+        allowCredentials: this.passkeys.list().map((p) => ({ type: "public-key", id: p.id })),
+        userVerification: "required",
+        timeout: 120_000,
+      },
+    };
+  }
+
+  /**
+   * Approve with a passkey: the signature must be over this intent's terms hash, by a registered approver's passkey,
+   * from this server's origin, with the user verified. Then it is an ordinary human approval that also carries the
+   * signature, so the approval can be checked later by anyone with the public key.
+   */
+  approveWithPasskey(intentId: string, assertion: AssertionResponse): IntentRecord {
+    const rp = this.passkeyRp();
+    const rec = this.store.get(intentId);
+    if (!rec) throw new GovernanceError(`No intent ${intentId}.`, "not_found");
+    const pk = this.passkeys.get(assertion.id);
+    if (!pk) throw new GovernanceError("That passkey isn't registered with this server.", "bad_passkey");
+    const terms = termsHash(rec);
+    let count: number;
+    try {
+      count = verifyAssertion(assertion, pk, { ...rp, challenge: termsChallenge(terms) });
+    } catch (err) {
+      this.audit("passkey_approval_refused", { intent_id: intentId, credential_id: assertion.id, error: (err as Error).message });
+      throw new GovernanceError(`Passkey approval refused: ${(err as Error).message}`, "bad_passkey");
+    }
+    this.passkeys.setCount(pk.id, count);
+    const signature: NonNullable<IntentRecord["approval_signature"]> = {
+      credential_id: pk.id,
+      approver: pk.approver,
+      alg: pk.alg,
+      authenticator_data: assertion.authenticatorData,
+      client_data_json: assertion.clientDataJSON,
+      signature: assertion.signature,
+      rp_id: rp.rpId,
+      origin: rp.origin,
+    };
+    this.verifiedSignature = signature;
+    try {
+      return this.decide(intentId, true, `passkey:${pk.approver}`, undefined, { via: "passkey", terms_sha256: terms, signature });
+    } finally {
+      this.verifiedSignature = undefined;
+    }
+  }
+
+  /**
+   * Check an intent's approval without trusting anything but the approver's public key: the terms still hash to
+   * approval_sha256, and, for a passkey approval, the stored signature verifies over that hash.
+   */
+  verifyApproval(intentId: string): { ok: boolean; approval_sha256?: string; approver?: string; problems: string[] } {
+    const rec = this.store.get(intentId);
+    if (!rec) throw new GovernanceError(`No intent ${intentId}.`, "not_found");
+    const problems: string[] = [];
+    if (!rec.approval_sha256) problems.push("no approval_sha256: not approved, or approved before approval hashes existed");
+    else if (termsHash(rec) !== rec.approval_sha256) problems.push("the terms no longer hash to approval_sha256");
+    const sig = rec.approval_signature;
+    if (sig && rec.approval_sha256) {
+      const pk = this.passkeys.get(sig.credential_id);
+      if (!pk) problems.push(`passkey ${sig.credential_id} isn't in passkeys.json`);
+      else {
+        try {
+          verifyAssertion(
+            { id: sig.credential_id, authenticatorData: sig.authenticator_data, clientDataJSON: sig.client_data_json, signature: sig.signature },
+            { ...pk, sign_count: 0 },
+            { origin: sig.origin, rpId: sig.rp_id, challenge: termsChallenge(rec.approval_sha256) },
+          );
+        } catch (err) {
+          problems.push(`the passkey signature doesn't check out: ${(err as Error).message}`);
+        }
+      }
+    }
+    return { ok: problems.length === 0, approval_sha256: rec.approval_sha256, approver: sig?.approver ?? rec.approved_by, problems };
   }
 
   /** Close single-use cards whose time is up. Runs on a timer in the server; safe to call any time. */

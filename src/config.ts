@@ -162,8 +162,19 @@ const PolicySchema = z.object({
       require_code: z.boolean().optional(),
       /** Slack user IDs (U0123...) allowed to press Approve. Empty: anyone in the channel. */
       slack_approvers: z.array(z.string()).default([]),
+      /**
+       * Passkey approvals: the approver signs the approval's terms hash with a passkey (Face ID, Touch ID, a security
+       * key) on the approval page at <PURSESTRING_PUBLIC_URL>/approve/<intent_id>. Needs PURSESTRING_PUBLIC_URL.
+       */
+      passkeys: z
+        .object({
+          enabled: z.boolean().default(false),
+          /** Every human approval must be a passkey signature: Slack buttons, the CLI and the HTTP API can then only deny. */
+          required: z.boolean().default(false),
+        })
+        .default({ enabled: false, required: false }),
     })
-    .default({ ttl_minutes: 24 * 60, slack_approvers: [] }),
+    .default({ ttl_minutes: 24 * 60, slack_approvers: [], passkeys: { enabled: false, required: false } }),
   notifications: z
     .object({
       slack_webhook_url: z.string().optional(),
@@ -487,6 +498,8 @@ export interface Config {
     /** Where to POST refund events for your own systems, and the secret that signs them. */
     refundWebhookUrl?: string;
     refundWebhookSecret?: string;
+    /** The server's public https address (PURSESTRING_PUBLIC_URL): OAuth, and the passkey approval page's origin. */
+    publicUrl?: string;
   };
 }
 
@@ -569,6 +582,7 @@ export function loadConfig(): Config {
     lithicEventsSecret: process.env.LITHIC_EVENTS_SECRET || undefined,
     refundWebhookUrl: process.env.REFUND_WEBHOOK_URL || undefined,
     refundWebhookSecret: process.env.REFUND_WEBHOOK_SECRET || undefined,
+    publicUrl: process.env.PURSESTRING_PUBLIC_URL || undefined,
   };
 
   // A Lithic key in the environment switches the rail on without editing YAML.

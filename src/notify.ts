@@ -8,6 +8,8 @@ import { signStandardWebhook } from "./webhooks.js";
 export interface ApprovalRequestExtras {
   /** One-time approval code. Only the human's channel ever sees it. */
   code?: string;
+  /** The passkey approval page, when approvals.passkeys is on. */
+  page_url?: string;
 }
 
 /** A refund PurseString acted on, or one it refused and wants a human to look at. */
@@ -144,6 +146,7 @@ export class WebhookNotifier implements Notifier {
 
   async approvalRequested(rec: IntentRecord, extras: ApprovalRequestExtras = {}): Promise<void> {
     const lines = summaryLines(rec, extras.code);
+    if (extras.page_url) lines.push(`Approve with your passkey: ${extras.page_url}`);
     const title = `:rotating_light: Agent spend needs approval: ${formatMoney(rec.intent.amount, rec.intent.currency)} at ${rec.intent.vendor_domain}`;
     const jobs: Promise<void>[] = [];
     const { slackWebhookUrl, slackSigningSecret, discordWebhookUrl } = this.config.env;
