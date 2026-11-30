@@ -22,6 +22,8 @@ interface Transfer {
   id: string;
   status: string;
   request_id?: string;
+  /** Spec: "Failure details if the transfer is in an error state." */
+  failure?: { code?: string; message?: string };
 }
 
 /**
@@ -53,7 +55,9 @@ export class AirwallexPayoutsAdapter implements CardAdapter {
   }
 
   private static result(t: Transfer): PayoutResult {
-    return { payment_id: t.id, status: t.status };
+    // The spec's own examples carry a failure object on a PROCESSING transfer, so the code only counts once it failed.
+    const failed = t.status === "FAILED" || t.status === "CANCELLED";
+    return { payment_id: t.id, status: t.status, ...(failed && t.failure?.code ? { failure_code: t.failure.code } : {}) };
   }
 
   /** Pick the transfer method and check the currency before any money moves, so a mismatch fails cleanly. */

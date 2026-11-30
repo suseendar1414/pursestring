@@ -36,6 +36,8 @@ export interface PayoutRequest {
 export interface PayoutResult {
   payment_id: string;
   status: string;
+  /** Why a failed payment failed, as the rail names it (Airwallex: failure.code). */
+  failure_code?: string;
 }
 
 /**
