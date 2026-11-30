@@ -186,6 +186,8 @@ export interface AuthorizationRequest {
   mcc?: string;
   /** The issuer's ID for this transaction, so later capture and reversal events can find the hold. */
   transaction_id?: string;
+  /** The charge's currency, when the issuer says. A charge in another currency than the card's is declined. */
+  currency?: string;
 }
 
 export type AuthorizationCode =
@@ -197,6 +199,7 @@ export type AuthorizationCode =
   | "over_amount"
   | "merchant_mismatch"
   | "category_not_allowed"
+  | "currency_not_allowed"
   | "halted";
 
 export interface AuthorizationDecision {
@@ -2242,6 +2245,10 @@ export class Governance {
       const limit = toMinor(card.spend_limit, cur);
       const toleranceBp = Math.round(jit.tolerance_percent * 100);
       const cap = limit + Math.floor((limit * toleranceBp) / 10_000);
+      // The amount is read in the card's currency, so a charge in any other currency is refused before it is compared.
+      if (req.currency && req.currency.toUpperCase() !== cur.toUpperCase()) {
+        return decide("currency_not_allowed", `The charge is in ${req.currency.toUpperCase()}; this card is for ${cur.toUpperCase()} only.`);
+      }
       const amount = toMinor(req.amount, cur);
       if (card.single_use) {
         // A hold the merchant released (a hotel or gas station re-authorizing, say) doesn't use the card up.

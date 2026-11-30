@@ -489,6 +489,8 @@ export interface Config {
     x402PrivateKey?: string;
     /** Lithic ASA HMAC secret (whsec_...), used to verify real-time authorization requests. */
     lithicWebhookSecret?: string;
+    /** Airwallex Issuing remote authorization shared secret (AIRWALLEX_REMOTE_AUTH_SECRET). */
+    airwallexRemoteAuthSecret?: string;
     slackWebhookUrl?: string;
     /** Slack app signing secret; turns on Approve/Deny buttons answered at POST /slack/actions. */
     slackSigningSecret?: string;
@@ -560,6 +562,7 @@ export function loadConfig(): Config {
   const env = {
     lithicApiKey: process.env.LITHIC_API_KEY || undefined,
     lithicWebhookSecret: process.env.LITHIC_WEBHOOK_SECRET || undefined,
+    airwallexRemoteAuthSecret: process.env.AIRWALLEX_REMOTE_AUTH_SECRET || undefined,
     privacyApiKey: process.env.PRIVACY_API_KEY || undefined,
     airwallexClientId: process.env.AIRWALLEX_CLIENT_ID || undefined,
     airwallexApiKey: process.env.AIRWALLEX_API_KEY || undefined,

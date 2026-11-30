@@ -13,6 +13,10 @@
 
 - **`approval_sha256`.** Every intent's exact terms (agent, task, vendor, amount in minor units, currency, recurrence, rail, payee, x402 `payTo`, PayPal tool arguments) are hashed when it is ruled on. An approval binds to that hash, it is checked again right before money moves, and one changed cent refuses the payment. Approvers can name the hash they saw (Slack button, `pursestring approve --terms`, `POST /intents/:id/approve`); a different hash approves nothing. The hash is written into Airwallex, Stripe Connect, RazorpayX and Modern Treasury metadata, so the provider's own record shows what was approved.
 
+### Airwallex real-time authorization
+
+- **`POST /jit/airwallex`**. Airwallex Issuing remote authorization: Airwallex asks PurseString before every charge on a PurseString card, with the same checks as Lithic's `/jit/lithic`. Requests are checked against `AIRWALLEX_REMOTE_AUTH_SECRET`, each nonce is accepted once, and anything unreadable is declined. Real-time checks on every rail now also decline a charge in another currency than the card's (`currency_not_allowed`).
+
 ### Passkey approvals
 
 - **`approvals.passkeys`** (opt-in). Approvers sign the intent's terms hash with a passkey on `/approve/<intent_id>`; the signature is stored with the approval and checked by `pursestring verify-approval`. With `required: true`, approving any other way is refused (denying still works anywhere). Registration at `/passkeys` needs the admin token. Built on `node:crypto` only, no new dependencies.
