@@ -25,7 +25,7 @@ export PURSESTRING_PUBLIC_URL=https://random-words.trycloudflare.com
 export PURSESTRING_ADMIN_TOKEN=$(openssl rand -hex 24)
 echo "Your admin token: $PURSESTRING_ADMIN_TOKEN"    # you'll paste this once, in step 4
 export LITHIC_API_KEY=your-lithic-key                # optional; without it you get test cards
-npx -y github:suseendar1414/pursestring serve --http
+npx -y pursestring serve --http
 ```
 
 It should print `OAuth sign-in on: add https://random-words.trycloudflare.com/mcp as a connector`. With `PURSESTRING_PUBLIC_URL` set, every request to `/mcp` needs a token, so the public address isn't open to strangers.
@@ -53,7 +53,7 @@ ChatGPT asks you to confirm each PurseString step. Then send the retry from the 
 ## Signing out
 
 ```bash
-npx -y github:suseendar1414/pursestring oauth revoke
+npx -y pursestring oauth revoke
 ```
 
 This signs out every connected app, including on a running server. Changing `PURSESTRING_ADMIN_TOKEN` stops new sign-ins but doesn't end existing ones, so run `oauth revoke` too.

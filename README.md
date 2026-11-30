@@ -39,7 +39,7 @@ AI agents can now pay for things: API credits, SaaS seats, datasets, cloud resou
 **PurseString** is an open-source, self-hosted [MCP](https://modelcontextprotocol.io) server that gives AI agents spending guardrails. The agent declares *what* it wants to pay for, *why*, and *what it tried first*. PurseString checks that against your `policies.yaml`, blocks duplicates, pauses risky spend for a human in Slack or Discord, records the decision, and only then executes it on the right provider.
 
 > [!WARNING]
-> **v0.3.0 alpha** ([changelog](CHANGELOG.md)). PurseString issues real Lithic cards: use a production Lithic key and set `adapter.lithic.environment: production`. It's early software, so start with low limits. Tested end to end on the Lithic sandbox: card issue, duplicate-request replay, auto-close after 10 minutes, and real-time charge approval (answered in under 3 ms; [try it yourself](docs/real-time-approval.md)). Tell us what breaks in [issues](https://github.com/suseendar1414/pursestring/issues).
+> **v0.4.0 alpha** ([changelog](CHANGELOG.md)). PurseString issues real Lithic cards: use a production Lithic key and set `adapter.lithic.environment: production`. It's early software, so start with low limits. Tested end to end on the Lithic sandbox: card issue, duplicate-request replay, auto-close after 10 minutes, and real-time charge approval (answered in under 3 ms; [try it yourself](docs/real-time-approval.md)). Tell us what breaks in [issues](https://github.com/suseendar1414/pursestring/issues).
 
 <p align="center">
   <img src="assets/demo.gif" width="760" alt="Screen recording in Claude Desktop: Claude asks to use PurseString's tools, gets a $12 single-use Lithic sandbox card ending in 1084, then retries the same purchase after a hung checkout and PurseString returns the same intent and card with deduplicated: true.">
@@ -108,18 +108,18 @@ PurseString doesn't replace your card issuer or bank. It's the interface and pol
   "mcpServers": {
     "pursestring": {
       "command": "npx",
-      "args": ["-y", "github:suseendar1414/pursestring"],
+      "args": ["-y", "pursestring"],
       "env": { "SLACK_WEBHOOK_URL": "https://hooks.slack.com/services/..." }
     }
   }
 }
 ```
 
-With Claude Code: `claude mcp add pursestring -- npx -y github:suseendar1414/pursestring`
+With Claude Code: `claude mcp add pursestring -- npx -y pursestring`
 
 With ChatGPT (developer mode) or claude.ai custom connectors: run it as a server and sign in with OAuth. See **[docs/chatgpt.md](docs/chatgpt.md)**.
 
-**2. Write a policy.** Run `npx -y github:suseendar1414/pursestring init` to get a commented [`policies.yaml`](examples/policies.yaml), then edit the vendor allowlist. With no file, safe defaults apply: auto-approve under $20 on allowlisted vendors, a human above $50 or for anything recurring.
+**2. Write a policy.** Run `npx -y pursestring init` to get a commented [`policies.yaml`](examples/policies.yaml), then edit the vendor allowlist. With no file, safe defaults apply: auto-approve under $20 on allowlisted vendors, a human above $50 or for anything recurring.
 
 **3. Ask your agent to buy something.** It calls the tools below. Out of the box it uses the **mock rail** (test card numbers, no money moves). Set `LITHIC_API_KEY` to issue real [Lithic](https://docs.lithic.com) cards: a sandbox key for testing, or a production key plus `adapter.lithic.environment: production` for live cards.
 
@@ -162,7 +162,7 @@ What it gets back:
 A human approves with the Slack **Approve** button, from the terminal, or through the [HTTP approval API](docs/deploy.md#approving-over-http). When Slack or Discord is set up, the terminal needs the one-time code from that message, so an agent with a shell can't approve its own purchase ([who can approve](docs/deploy.md#who-can-approve)):
 
 ```console
-$ npm i -g github:suseendar1414/pursestring
+$ npm i -g pursestring
 $ pursestring pending
 int_19099cd4d52542c2a33f  15.00 USD  pdfocr.io (recurring)  agent=invoice-bot task=102
 $ pursestring approve int_19099cd4d52542c2a33f --code 7KQ2M-X9D4T --note "ok for one month"
