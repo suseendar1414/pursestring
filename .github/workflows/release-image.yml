@@ -1,0 +1,126 @@
+name: Release image
+# Builds the Dockerfile for linux/amd64 and linux/arm64 and pushes
+#   ghcr.io/<owner>/pursestring:<version>, :<major>.<minor> and :latest
+# and, when the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets are set, the same tags to
+#   docker.io/<DOCKERHUB_USERNAME>/pursestring
+# Runs on every published GitHub release, or by hand (Actions > Release image > Run workflow),
+# which builds the chosen branch at the version in its package.json.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: release-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Work out the version
+        id: version
+        run: |
+          pkg=$(node -p "require('./package.json').version")
+          if [ "${{ github.event_name }}" = "release" ]; then
+            tag="${{ github.event.release.tag_name }}"
+            if [ "${tag#v}" != "$pkg" ]; then
+              echo "::error::Release tag $tag does not match package.json version $pkg"; exit 1
+            fi
+          fi
+          echo "version=$pkg" >> "$GITHUB_OUTPUT"
+          echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          echo "Building pursestring $pkg"
+
+      - name: Image names
+        id: names
+        run: |
+          names="ghcr.io/${{ steps.version.outputs.owner }}/pursestring"
+          if [ "$HAS_DOCKERHUB" = "true" ]; then
+            names="$names"$'\n'"docker.io/$(echo "$DOCKERHUB_USERNAME" | tr '[:upper:]' '[:lower:]')/pursestring"
+          else
+            echo "::notice::DOCKERHUB_USERNAME / DOCKERHUB_TOKEN not set: pushing to GHCR only"
+          fi
+          { echo "images<<EOF"; echo "$names"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ steps.names.outputs.images }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ steps.version.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.version.outputs.version }}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.title=PurseString
+            org.opencontainers.image.description=Spending guardrails for AI agents: your rules, and a human when needed, checked before money moves.
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+          annotations: |
+            org.opencontainers.image.description=Spending guardrails for AI agents: your rules, and a human when needed, checked before money moves.
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - if: env.HAS_DOCKERHUB == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Smoke test (amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: pursestring:smoke
+      - run: |
+          docker run -d --name smoke -p 8787:8787 pursestring:smoke
+          for i in $(seq 1 20); do
+            if out=$(curl -fs localhost:8787/healthz); then
+              echo "$out"
+              echo "$out" | grep -q '"version":"${{ steps.version.outputs.version }}"' || { echo "::error::wrong version in image"; exit 1; }
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs smoke | tail -20; exit 1
+
+      - name: Build and push (amd64 + arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          provenance: false
+
+      - name: Summary
+        run: |
+          {
+            echo "### Pushed"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

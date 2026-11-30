@@ -123,7 +123,16 @@ With ChatGPT (developer mode) or claude.ai custom connectors: run it as a server
 
 **3. Ask your agent to buy something.** It calls the tools below. Out of the box it uses the **mock rail** (test card numbers, no money moves). Set `LITHIC_API_KEY` to issue real [Lithic](https://docs.lithic.com) cards: a sandbox key for testing, or a production key plus `adapter.lithic.environment: production` for live cards.
 
-Prefer Docker? `docker compose up -d` gives you the server over HTTP at `http://localhost:8787/mcp`. See **[docs/deploy.md](docs/deploy.md)**.
+Prefer Docker? Run the prebuilt image (linux/amd64 and arm64) and the server answers over HTTP at `http://localhost:8787/mcp`:
+
+```bash
+npx -y pursestring init        # writes policies.yaml; edit the allowlist
+docker run -d --name pursestring -p 127.0.0.1:8787:8787 \
+  -v $PWD/policies.yaml:/config/policies.yaml:ro -v pursestring-data:/data \
+  ghcr.io/suseendar1414/pursestring:latest
+```
+
+Or `docker compose up -d` from a clone. See **[docs/deploy.md](docs/deploy.md)**.
 
 ## 🧰 Tools your agent gets
 

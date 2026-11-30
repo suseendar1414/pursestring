@@ -91,6 +91,12 @@ The CLI and the MCP server share `PURSESTRING_HOME`, so an approval in your term
 
 The image runs the HTTP server on port 8787 as a non-root user, keeps state in the `/data` volume and reads the policy from `/config/policies.yaml`.
 
+Prebuilt images for linux/amd64 and linux/arm64 are published on every release:
+
+```bash
+docker pull ghcr.io/suseendar1414/pursestring:latest      # or a version, e.g. :0.4.0
+```
+
 ### docker compose (recommended)
 
 ```bash
@@ -107,7 +113,6 @@ The compose file binds to `127.0.0.1` only. Put a reverse proxy with TLS in fron
 ### docker run
 
 ```bash
-docker build -t pursestring .
 docker run -d --name pursestring \
   -p 127.0.0.1:8787:8787 \
   -e PURSESTRING_TOKEN=agent-secret \
@@ -115,8 +120,10 @@ docker run -d --name pursestring \
   -e SLACK_WEBHOOK_URL=https://hooks.slack.com/services/... \
   -v $PWD/policies.yaml:/config/policies.yaml:ro \
   -v pursestring-data:/data \
-  pursestring
+  ghcr.io/suseendar1414/pursestring:latest
 ```
+
+To build the image yourself instead: `docker build -t pursestring .` and use `pursestring` as the image name.
 
 CLI commands work inside the container:
 
