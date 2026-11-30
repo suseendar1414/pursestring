@@ -47,7 +47,7 @@ Open *Settings → Developer → Edit Config* and add:
   "mcpServers": {
     "pursestring": {
       "command": "npx",
-      "args": ["-y", "github:suseendar1414/pursestring"],
+      "args": ["-y", "pursestring"],
       "env": {
         "PURSESTRING_POLICY": "/absolute/path/to/policies.yaml",
         "SLACK_WEBHOOK_URL": "https://hooks.slack.com/services/..."
@@ -65,7 +65,7 @@ Restart Claude Desktop. You should see four PurseString tools in the tools menu.
 claude mcp add pursestring \
   -e PURSESTRING_POLICY=$PWD/policies.yaml \
   -e SLACK_WEBHOOK_URL=https://hooks.slack.com/services/... \
-  -- npx -y github:suseendar1414/pursestring
+  -- npx -y pursestring
 ```
 
 ### Cursor
@@ -77,7 +77,7 @@ Create `.cursor/mcp.json` in your project (or `~/.cursor/mcp.json` for all proje
 The approve/deny commands and the policy checker live in the same package:
 
 ```bash
-npm i -g github:suseendar1414/pursestring
+npm i -g pursestring
 pursestring init          # writes a commented policies.yaml here
 pursestring policy        # shows the active policy and where it was loaded from
 pursestring pending       # intents waiting for a human
@@ -99,7 +99,7 @@ cd pursestring
 cp examples/policies.yaml policies.yaml      # edit the allowlist
 cp .env.example .env                         # set tokens and webhooks
 docker compose up -d
-curl http://localhost:8787/healthz           # {"ok":true,"version":"0.3.0","rail":"mock"}
+curl http://localhost:8787/healthz           # {"ok":true,"version":"0.4.0","rail":"mock"}
 ```
 
 The compose file binds to `127.0.0.1` only. Put a reverse proxy with TLS in front of it before exposing it to other machines.

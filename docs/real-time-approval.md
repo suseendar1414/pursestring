@@ -27,7 +27,7 @@ It prints something like `{"secret":"whsec_..."}`. Copy the value inside the quo
 ```bash
 export LITHIC_WEBHOOK_SECRET=the-secret-from-step-2
 export PURSESTRING_TOKEN=$(openssl rand -hex 24)
-npx -y github:suseendar1414/pursestring serve --http
+npx -y pursestring serve --http
 ```
 
 `PURSESTRING_TOKEN` matters: the tunnel makes the server public, and the token stops strangers from using its purchase tools. Leave this window running.
@@ -80,7 +80,7 @@ Then try another $12 charge on the same card.
 ## 8. See PurseString's answers
 
 ```bash
-npx -y github:suseendar1414/pursestring log -n 5
+npx -y pursestring log -n 5
 ```
 
 You should see `jit_authorization` entries: the first $12 `approved`, the second `already_used`, each with how many milliseconds it took. That entry is the proof that Lithic asked PurseString. Lithic's own card limits can decline some charges before asking, so a decline with no log entry came from Lithic, not PurseString.

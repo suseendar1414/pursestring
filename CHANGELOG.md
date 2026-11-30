@@ -1,43 +1,55 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-11-30)
 
-### The kill switch reaches the rails
+⚠️ Still alpha. Start with low limits. Most of what's new is stub-tested against the providers' published API specs; the Airwallex real-time authorization path in particular should be checked with one sandbox charge before you rely on it.
+
+### The kill switch reaches the rails (#51)
 
 - **Halting freezes cards at the rail.** A halt now freezes the halted agents' live cards on the card rail itself (Airwallex `INACTIVE`, Lithic and Privacy `PAUSED`), so a subscription card stops at the merchant too, not only at PurseString. Resuming unfreezes only the cards that halt froze, and only when no other halt still covers the agent. Cards a rail couldn't freeze are listed (`freeze_failed`); the halt still declines their real-time authorizations.
 - **Halting cancels waiting approvals.** Approvals still waiting on a human when an agent is halted are denied (`denied_by: kill_switch`) and stay denied after the resume.
 - **Strikes** (on by default). An agent whose purchases the policy denies 5 times in an hour is halted, like loop detection. Tune or switch off under `kill_switch.strikes`.
 - `Governance.resume()` is now async (it unfreezes cards).
 
-### Approval hash
+### Approval hash (#52)
 
 - **`approval_sha256`.** Every intent's exact terms (agent, task, vendor, amount in minor units, currency, recurrence, rail, payee, x402 `payTo`, PayPal tool arguments) are hashed when it is ruled on. An approval binds to that hash, it is checked again right before money moves, and one changed cent refuses the payment. Approvers can name the hash they saw (Slack button, `pursestring approve --terms`, `POST /intents/:id/approve`); a different hash approves nothing. The hash is written into Airwallex, Stripe Connect, RazorpayX and Modern Treasury metadata, so the provider's own record shows what was approved.
 
-### Airwallex real-time authorization
+### Airwallex real-time authorization (#57)
 
 - **`POST /jit/airwallex`**. Airwallex Issuing remote authorization: Airwallex asks PurseString before every charge on a PurseString card, with the same checks as Lithic's `/jit/lithic`. Requests are checked against `AIRWALLEX_REMOTE_AUTH_SECRET`, each nonce is accepted once, and anything unreadable is declined. Real-time checks on every rail now also decline a charge in another currency than the card's (`currency_not_allowed`).
 
-### Passkey approvals
+### Passkey approvals (#56)
 
 - **`approvals.passkeys`** (opt-in). Approvers sign the intent's terms hash with a passkey on `/approve/<intent_id>`; the signature is stored with the approval and checked by `pursestring verify-approval`. With `required: true`, approving any other way is refused (denying still works anywhere). Registration at `/passkeys` needs the admin token. Built on `node:crypto` only, no new dependencies.
 
-### "I never got paid"
+### "I never got paid" (#55)
 
 - **`check_payout`** and **`replace_payout`** MCP tools. The payout's status is read from the rail, never from the vendor's message. One replacement is sent only for a failure where the money came back (Airwallex: `payouts.safe_failure_codes`; PayPal, Stripe Connect, RazorpayX, Modern Treasury: `payouts.safe_statuses`), never while the first payment is in flight or paid, under a deterministic request ID (`<intent_id>-r1`) written down first. Anything else goes to a person, who can override the failure-code rule with `POST /intents/:id/replace-payout`.
 
-### Taint guard
+### Taint guard (#54)
 
 - **`taint`** (on by default). After an agent reads untrusted content, its spends need a human for `window_minutes` (or are refused with `mode: deny`), and approvals given before the content was read are asked again before money moves. Marks come from `x402_fetch` answers (further x402 calls to the same host are exempt), the new `report_untrusted_content` MCP tool, and `POST /taint` for gateways.
 
-### Cash reserve and team budgets
+### Cash reserve and team budgets (#53, #58)
 
 - **`hard_limits.reserve_floor`** (opt-in). Reads the live balance from Airwallex, Stripe, PayPal or Modern Treasury (`source`) and refuses any spend that would take `min(balance, ring_fence)`, less what PurseString has already committed, below the floor. Checked at submit and again before money moves; an unreadable balance fails closed.
 - **`teams`**. Shared daily and monthly budgets across several agents (`teams.budget` rule), deny by default or `on_exceed: require_approval`.
 
-### Cards locked to the approved terms
+### Cards locked to the approved terms (#51)
 
 - **`cards.merchants`**: per vendor, the merchant category codes (and Airwallex merchant brand IDs) a card may be charged under. Airwallex cards carry them as authorization controls; rails with real-time authorization decline other categories with `category_not_allowed`.
 - **Airwallex cards** also get `allowed_currencies` (the approved currency; `cards.lock_currency`, on by default) and, when single-use, `active_to` set to the moment PurseString closes the card. Stub-tested against the OpenAPI spec, like the rest of the Airwallex rail.
+
+### Install from npm
+
+- The README and docs now install the published npm package: `npx -y pursestring` (and `npm i -g pursestring`) instead of `github:suseendar1414/pursestring`. It starts faster, since npm ships the built code, and the version is pinned by npm.
+- `package.json` gains `bugs` and a fuller keyword list (`mcp-server`, `agent-payments`, `spend-governance`, `guardrails`, `x402`, `paypal`, `stripe`, `airwallex` and more) so the package is easier to find on npm.
+
+### Upgrading
+
+- `Governance.resume()` is now async; await it if you call it from code.
+- Taint guard and strikes are on by default. An agent that reads untrusted content (an `x402_fetch` answer, or `report_untrusted_content`) needs a human for its next spends for `taint.window_minutes`, and 5 policy denials in an hour halt it. Switch either off in `policies.yaml` if that's not what you want.
 
 ## 0.3.0 (2026-11-25)
 

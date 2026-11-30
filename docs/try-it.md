@@ -18,7 +18,7 @@ The policy decides what the agent may buy. This writes an example one into `~/.p
 
 ```bash
 mkdir -p ~/.pursestring && cd ~/.pursestring
-npx -y github:suseendar1414/pursestring init
+npx -y pursestring init
 ```
 
 On Windows, use `%USERPROFILE%\.pursestring` instead of `~/.pursestring`.
@@ -34,7 +34,7 @@ The example allows small one-time purchases at `pdfocr.io`, `openai.com`, `anthr
   "mcpServers": {
     "pursestring": {
       "command": "npx",
-      "args": ["-y", "github:suseendar1414/pursestring"]
+      "args": ["-y", "pursestring"]
     }
   }
 }
@@ -42,7 +42,7 @@ The example allows small one-time purchases at `pdfocr.io`, `openai.com`, `anthr
 
 In a new chat, the tools menu should now list four PurseString tools.
 
-**Claude Code:** run `claude mcp add pursestring -- npx -y github:suseendar1414/pursestring`, then start `claude`.
+**Claude Code:** run `claude mcp add pursestring -- npx -y pursestring`, then start `claude`.
 
 ## 3. Try these prompts
 
@@ -67,8 +67,8 @@ You should see: the **same card number** and "Duplicate prevented: ... No new tr
 You should see: status `pending_approval`. Claude is told to wait and not to pay another way. In your terminal:
 
 ```bash
-npx -y github:suseendar1414/pursestring pending
-npx -y github:suseendar1414/pursestring approve <intent_id>
+npx -y pursestring pending
+npx -y pursestring approve <intent_id>
 ```
 
 If you've set up Slack or Discord, add `--code` with the code from that message: it's what stops an agent approving its own purchase.
@@ -86,7 +86,7 @@ You should see: status `denied`. A blocklisted vendor can't be approved, even by
 Every decision, with the agent's goal and every rule that was checked, is in the log:
 
 ```bash
-npx -y github:suseendar1414/pursestring log -n 10
+npx -y pursestring log -n 10
 ```
 
 ## 5. Optional extras
@@ -102,8 +102,8 @@ Prompt C will now post an approval request in your Slack channel.
 **A merchant charging the card.** Within 10 minutes of prompt A (after that the card has closed), see what happens when the merchant charges it:
 
 ```bash
-npx -y github:suseendar1414/pursestring simulate-charge <intent_id> 12    # APPROVED
-npx -y github:suseendar1414/pursestring simulate-charge <intent_id> 12    # DECLINED: already used
+npx -y pursestring simulate-charge <intent_id> 12    # APPROVED
+npx -y pursestring simulate-charge <intent_id> 12    # DECLINED: already used
 ```
 
 **Real-time approval on Lithic.** With a Lithic sandbox key, Lithic can ask PurseString to approve each charge as it happens. [real-time-approval.md](real-time-approval.md) sets this up from your laptop with a free Cloudflare tunnel.
