@@ -1,4 +1,4 @@
-import { toMinor } from "../money.js";
+import { toMajor, toMinor } from "../money.js";
 import type { CardDetails } from "../types.js";
 import { basicAuth, callRail } from "./http-json.js";
 import type { CardAdapter, PayoutRequest, PayoutResult } from "./types.js";
@@ -58,6 +58,27 @@ export class ModernTreasuryAdapter implements CardAdapter {
       }),
     });
     return { payment_id: po.id, status: po.status };
+  }
+
+  /**
+   * The originating account's available balance (GET /api/internal_accounts/{id}/balance_reports), in major units:
+   * the newest report's current_available, else its closing_available. Payment orders draw on this account.
+   */
+  async getBalance(currency: string): Promise<number> {
+    const cur = currency.toUpperCase();
+    type Report = { as_of_date?: string; as_of_time?: string; balances?: { amount: number; currency: string; balance_type: string }[] };
+    const reports = await callRail<Report[]>(
+      "Modern Treasury",
+      `${this.baseUrl}/api/internal_accounts/${encodeURIComponent(this.opts.originatingAccountId)}/balance_reports`,
+      { method: "GET", headers: this.headers() },
+    );
+    const newest = [...reports].sort((a, b) => `${b.as_of_date}T${b.as_of_time ?? ""}`.localeCompare(`${a.as_of_date}T${a.as_of_time ?? ""}`));
+    for (const r of newest) {
+      const mine = (r.balances ?? []).filter((x) => x.currency.toUpperCase() === cur);
+      const hit = mine.find((x) => x.balance_type === "current_available") ?? mine.find((x) => x.balance_type === "closing_available");
+      if (hit) return toMajor(hit.amount, cur);
+    }
+    throw new Error(`Modern Treasury reports no available ${cur} balance for account ${this.opts.originatingAccountId}.`);
   }
 
   async getPayout(paymentId: string): Promise<PayoutResult> {

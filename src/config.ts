@@ -129,8 +129,11 @@ const PolicySchema = z.object({
           amount: z.number().nonnegative(),
           /** The balance's currency. Spends in other currencies aren't checked against it (there's no FX here). */
           currency: z.string().length(3).default("USD"),
-          /** Which configured rail's balance to read. */
-          source: z.enum(["airwallex", "airwallex_payouts"]).default("airwallex"),
+          /**
+           * Which configured rail's balance to read. RazorpayX, Lithic and Privacy aren't listed: Lithic and Privacy
+           * cards draw on your bank account, which PurseString can't see.
+           */
+          source: z.enum(["airwallex", "airwallex_payouts", "stripe_connect", "paypal", "modern_treasury"]).default("airwallex"),
           /** Treat the balance as at most this much: the part of the company's cash agents may touch at all. */
           ring_fence: z.number().positive().optional(),
         })

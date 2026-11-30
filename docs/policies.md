@@ -220,7 +220,7 @@ hard_limits:
   reserve_floor:
     amount: 20000                 # keep at least this much
     currency: USD                 # the balance checked; spends in other currencies aren't checked
-    source: airwallex             # read the live balance from this configured rail (airwallex or airwallex_payouts)
+    source: airwallex             # rail whose live balance is read: airwallex, airwallex_payouts, stripe_connect, paypal, modern_treasury
     ring_fence: 25000             # optional: count the balance as at most this much
 ```
 
@@ -228,7 +228,16 @@ For every spend in that currency: `min(live balance, ring_fence) - committed - a
 
 - It is checked when an intent is submitted (rule `hard_limits.reserve_floor`, a deny) and again right before money moves, against a fresh balance. At spend time a failure returns `reserve_floor` and leaves the intent approved, so it can go through once more cash comes in.
 - An unreadable balance fails closed: nothing is spent.
-- The balance is `available_amount` from Airwallex's `GET /api/v1/balances/current` (cash account). `check_policy_compliance` doesn't read it; the real check happens at submit.
+- Where the balance comes from (`check_policy_compliance` doesn't read it; the real check happens at submit):
+
+  | `source` | Balance read |
+  |---|---|
+  | `airwallex`, `airwallex_payouts` | `available_amount` from `GET /api/v1/balances/current` |
+  | `stripe_connect` | the platform's `available` balance from `GET /v1/balance` (pending funds don't count) |
+  | `paypal` | `available_balance` from `GET /v1/reporting/balances` (the PayPal app needs the balance scope) |
+  | `modern_treasury` | the originating account's newest `current_available` (else `closing_available`) from its balance reports |
+
+- **Not supported:** Lithic and Privacy cards draw on your bank account, which PurseString can't see. RazorpayX has no balance endpoint PurseString could confirm, so it isn't offered. For these, put the floor on the account they're funded from if that's one of the sources above, or leave it off.
 
 ## Team budget pools
 

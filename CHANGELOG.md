@@ -31,7 +31,7 @@
 
 ### Cash reserve and team budgets
 
-- **`hard_limits.reserve_floor`** (opt-in). Reads the live Airwallex balance and refuses any spend that would take `min(balance, ring_fence)`, less what PurseString has already committed, below the floor. Checked at submit and again before money moves; an unreadable balance fails closed.
+- **`hard_limits.reserve_floor`** (opt-in). Reads the live balance from Airwallex, Stripe, PayPal or Modern Treasury (`source`) and refuses any spend that would take `min(balance, ring_fence)`, less what PurseString has already committed, below the floor. Checked at submit and again before money moves; an unreadable balance fails closed.
 - **`teams`**. Shared daily and monthly budgets across several agents (`teams.budget` rule), deny by default or `on_exceed: require_approval`.
 
 ### Cards locked to the approved terms
