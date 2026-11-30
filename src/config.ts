@@ -361,6 +361,24 @@ const PolicySchema = z.object({
     )
     .default([])
     .refine((ts) => new Set(ts.map((t) => t.name)).size === ts.length, { message: "each team name may be used once" }),
+  /**
+   * Taint guard. When an agent has read content PurseString can't trust (an x402_fetch answer, or content the agent or
+   * a gateway reports), its spends for the next window_minutes need a human (or are refused), and spends approved
+   * before the taint are asked again before money moves.
+   */
+  taint: z
+    .object({
+      enabled: z.boolean().default(true),
+      /** require_approval: a human must approve; deny: refuse outright. */
+      mode: z.enum(["require_approval", "deny"]).default("require_approval"),
+      /** At most a day: taint marks are kept for 24 hours. */
+      window_minutes: z.number().positive().max(1440).default(60),
+      /** agent: one taint covers all the agent's tasks (its context is shared). task: only the task it was reported for. */
+      scope: z.enum(["agent", "task"]).default("agent"),
+      /** Mark the agent tainted when x402_fetch hands it a response body. */
+      x402_responses: z.boolean().default(true),
+    })
+    .default({ enabled: true, mode: "require_approval", window_minutes: 60, scope: "agent", x402_responses: true }),
   /** Pick a rail per purchase. First matching route wins; otherwise adapter.type. */
   routes: z.array(RouteSchema).default([]),
   cards: z

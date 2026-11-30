@@ -59,6 +59,13 @@ hard_limits:
   #   source: airwallex           # airwallex | airwallex_payouts
   #   ring_fence: 25000           # optional: the most of the balance agents may touch
 
+taint:                            # spends after reading untrusted content need a human (see below)
+  enabled: true
+  mode: require_approval          # require_approval | deny
+  window_minutes: 60              # at most 1440
+  scope: agent                    # agent | task
+  x402_responses: true            # an x402_fetch answer marks the agent
+
 teams: []                         # shared team budgets: [{name, agents, daily_budget, monthly_budget, on_exceed}] (see below)
 
 intent:
@@ -234,6 +241,25 @@ teams:
 ```
 
 Spend is counted like the per-agent budget (cards at their cost less refunds, payouts, governed tool calls, money in flight), in the policy currency, under the same lock, so parallel requests from two agents can't both slip under it. An agent on several teams needs room in each. The rule is `teams.budget`, and its detail names the team and what's left.
+
+## Taint guard
+
+Prompt injection works by getting text in front of the agent: a web page, an email, a PDF, an API answer. An agent that has just read such text may be steered into a purchase nobody asked for. The taint guard puts a human back in front of spending for a while after that:
+
+```yaml
+taint:
+  enabled: true
+  mode: require_approval          # or deny: refuse the agent's spends outright
+  window_minutes: 60
+  scope: agent                    # one mark covers all the agent's tasks; task: only the task it was reported for
+  x402_responses: true
+```
+
+- **Marks.** PurseString marks the agent itself when `x402_fetch` hands it a response body. The agent can report what it reads with the `report_untrusted_content` tool, and a gateway that sees what the agent reads (a browsing proxy, an email tool) can call `POST /taint` with the admin token (`{"agent_id", "task_id"?, "source", "url"?}`) before the content reaches it. URLs are stored only as a SHA-256 hash. Reporting can only make spending stricter, so anyone may do it.
+- **New spends** from a marked agent get the `taint` rule: they wait for a human (or are denied).
+- **Spends approved before the mark** are asked again right before money moves: the intent goes back to `pending_approval` and Slack or Discord gets a fresh request (`taint_reapproval_requested` in the audit log). Under `mode: deny` it's denied (`denied_by: policy:taint`). A human approval given after the mark stands.
+- **x402 pay-per-call** isn't held up by its own answers: a host's `x402_fetch` answers don't hold up further x402 payments to that same host. Content from anywhere else still does.
+- PayPal's read-only tools pass straight through without an `agent_id`, so their output can't be pinned to an agent automatically; have the agent report it, or put a gateway in front.
 
 ## Kill switch and loop detection
 

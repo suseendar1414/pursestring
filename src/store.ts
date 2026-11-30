@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import type { TaintRecord } from "./taint.js";
 import {
   appendFileSync,
   closeSync,
@@ -146,6 +147,8 @@ interface StateFile {
   intents: Record<string, IntentRecord>;
   /** Kill-switch state, shared by the server and the CLI like everything else here. */
   halts?: Halts;
+  /** Taint marks (see src/taint.ts), newest last. Pruned to the last day. */
+  taints?: TaintRecord[];
 }
 
 const LOCK_STALE_MS = 10_000;
@@ -212,7 +215,7 @@ export class Store {
   }
 
   /** Read-modify-write under the lock. Expired intents are swept on every pass. `halts` is the kill-switch state. */
-  transact<T>(fn: (intents: Record<string, IntentRecord>, now: Date, halts: Halts) => T): T {
+  transact<T>(fn: (intents: Record<string, IntentRecord>, now: Date, halts: Halts, taints: TaintRecord[]) => T): T {
     return this.withLock(() => {
       const state = this.read();
       const now = new Date();
@@ -222,7 +225,9 @@ export class Store {
           rec.updated_at = now.toISOString();
         }
       }
-      const result = fn(state.intents, now, (state.halts ??= {}));
+      const dayAgo = now.getTime() - 24 * 60 * 60_000;
+      state.taints = (state.taints ?? []).filter((t) => new Date(t.at).getTime() >= dayAgo);
+      const result = fn(state.intents, now, (state.halts ??= {}), state.taints);
       this.write(state);
       return result;
     });

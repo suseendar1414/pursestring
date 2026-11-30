@@ -9,6 +9,7 @@ import { exponent, formatMinor, isWholeMinor, toMajor, toMinor } from "./money.j
 import { cardCostMinor, holdStatus, openHoldMinor, usedMinor } from "./holds.js";
 import { idempotencyKey, spentToday, Store } from "./store.js";
 import { reserveRule, teamRules, type BalanceRead } from "./reserve.js";
+import { activeTaint, approvedAt, taintRule, type TaintRecord } from "./taint.js";
 import { termsHash } from "./terms.js";
 import { velocityRule } from "./velocity.js";
 import {
@@ -55,6 +56,37 @@ class RecheckFailed extends GovernanceError {
     readonly details: Record<string, unknown>,
   ) {
     super(message, "stale_evidence");
+  }
+}
+
+/** An approval taken back at spend time because the agent read untrusted content after it. Saved like RecheckFailed. */
+class TaintedSpend extends GovernanceError {
+  constructor(
+    message: string,
+    code: "pending_approval" | "tainted_run",
+    readonly record: IntentRecord,
+    readonly taint: TaintRecord,
+    readonly approvalCode?: string,
+  ) {
+    super(message, code);
+  }
+}
+
+export interface ReportTaintInput {
+  agent_id: string;
+  task_id?: string;
+  source: string;
+  url?: string;
+  reported_by: string;
+}
+
+/** The host an x402 intent pays, for the taint guard's same-host exemption. */
+function x402HostOf(x402?: { url: string }): string | undefined {
+  if (!x402) return undefined;
+  try {
+    return new URL(x402.url).host.toLowerCase();
+  } catch {
+    return undefined;
   }
 }
 
@@ -298,22 +330,55 @@ export class Governance {
    * Run a claim transaction. A failed re-check marks the intent denied and throws RecheckFailed: catching it inside
    * the transaction keeps that denial (a throw would roll it back), then it is logged and re-thrown outside.
    */
-  private claimTx<T>(fn: (intents: Record<string, IntentRecord>, now: Date, halts: Halts) => T): T {
-    let failed: RecheckFailed | undefined;
-    const out = this.store.transact((intents, now, halts) => {
+  private async claimTx<T>(fn: (intents: Record<string, IntentRecord>, now: Date, halts: Halts, taints: TaintRecord[]) => T): Promise<T> {
+    let failed: RecheckFailed | TaintedSpend | undefined;
+    const out = this.store.transact((intents, now, halts, taints) => {
       try {
-        return fn(intents, now, halts);
+        return fn(intents, now, halts, taints);
       } catch (err) {
-        if (!(err instanceof RecheckFailed)) throw err;
+        if (!(err instanceof RecheckFailed) && !(err instanceof TaintedSpend)) throw err;
         failed = err;
         return undefined as T;
       }
     });
-    if (failed) {
+    if (failed instanceof RecheckFailed) {
       this.audit("execution_recheck_failed", failed.details);
       throw failed;
     }
+    if (failed instanceof TaintedSpend) {
+      const { record, taint } = failed;
+      this.audit(failed.code === "tainted_run" ? "taint_refused" : "taint_reapproval_requested", {
+        intent_id: record.intent_id,
+        agent_id: record.intent.agent_id,
+        taint,
+      });
+      if (failed.code === "pending_approval") await this.notifier.approvalRequested(record, { code: failed.approvalCode });
+      throw failed;
+    }
     return out;
+  }
+
+  /**
+   * Mark an agent as having read untrusted content (see src/taint.ts). PurseString does it itself for x402_fetch
+   * answers; agents and gateways report the rest. Reporting can only make spending stricter, so anyone may do it.
+   */
+  reportTaint(input: ReportTaintInput): TaintRecord {
+    const url = input.url?.trim();
+    const t = this.store.transact((_i, now, _h, taints) => {
+      const rec: TaintRecord = {
+        agent_id: input.agent_id.trim(),
+        ...(input.task_id?.trim() ? { task_id: input.task_id.trim() } : {}),
+        source: input.source.trim() || "unspecified",
+        ...(url ? { url_sha256: createHash("sha256").update(url).digest("hex") } : {}),
+        ...(input.source === "x402_fetch" && url ? { host: x402HostOf({ url }) } : {}),
+        reported_by: input.reported_by,
+        at: now.toISOString(),
+      };
+      taints.push(rec);
+      return rec;
+    });
+    this.audit("taint_marked", { ...t });
+    return t;
   }
 
   /** The payee entry a payout rail would pay for this vendor today, or undefined when there isn't one. */
@@ -510,7 +575,7 @@ export class Governance {
     let approvalCode: string | undefined;
     let resumeCode: string | undefined;
     let tripped: HaltRecord | undefined;
-    const result = this.store.transact((intents, now, halts): SubmitResult => {
+    const result = this.store.transact((intents, now, halts, taints): SubmitResult => {
       const existing = this.findRecent(intents, key, now);
       if (existing) return { record: existing, deduplicated: true };
 
@@ -524,6 +589,8 @@ export class Governance {
         if (velocity) evaluation = withRule(evaluation, velocity);
         const reserve = reserveRule(this.config.policy, intents, intent, now, balance);
         if (reserve) evaluation = withRule(evaluation, reserve);
+        const taint = activeTaint(this.config.policy, taints, intent.agent_id, intent.task_id, now, x402HostOf(extra.x402));
+        if (taint) evaluation = withRule(evaluation, taintRule(this.config.policy, taint));
       }
       if (halt) {
         evaluation = withRule(evaluation, {
@@ -603,7 +670,10 @@ export class Governance {
         ...(strike ? { strike_at: ts } : {}),
       };
       record.terms_sha256 = termsHash(record);
-      if (status === "approved") record.approval_sha256 = record.terms_sha256;
+      if (status === "approved") {
+        record.approval_sha256 = record.terms_sha256;
+        record.approved_at = ts;
+      }
       if (status === "pending_approval" && this.requireCode && this.canSendCode) {
         approvalCode = newApprovalCode();
         record.approval_code = hashApprovalCode(approvalCode);
@@ -670,7 +740,14 @@ export class Governance {
    * The checks every way of moving money shares: the intent must be approved and live, and an auto-approval is
    * re-checked against today's budget, since other spends may have happened since submit. Runs inside a transaction.
    */
-  private assertSpendable(rec: IntentRecord, intents: Record<string, IntentRecord>, now: Date, halts: Halts, balance?: BalanceRead) {
+  private assertSpendable(
+    rec: IntentRecord,
+    intents: Record<string, IntentRecord>,
+    now: Date,
+    halts: Halts,
+    taints: TaintRecord[],
+    balance?: BalanceRead,
+  ) {
     const intentId = rec.intent_id;
     this.assertNotHalted(rec, halts);
     if (rec.status === "pending_approval") {
@@ -696,6 +773,47 @@ export class Governance {
         rec.updated_at = now.toISOString();
         throw new GovernanceError(`Intent ${intentId} no longer qualifies for auto-approval: ${fresh.summary}`, rec.status);
       }
+    }
+    // An approval given before the agent read untrusted content was given for an agent that may since have been
+    // steered. Ask again (or refuse, under taint.mode: deny). Saved by claimTx, so the change sticks.
+    const taint = activeTaint(this.config.policy, taints, rec.intent.agent_id, rec.intent.task_id, now, x402HostOf(rec.x402));
+    // The same millisecond counts as after: when in doubt, ask.
+    if (taint && taint.at >= approvedAt(rec)) {
+      const rule = taintRule(this.config.policy, taint);
+      const ts = now.toISOString();
+      const before = approvedAt(rec);
+      rec.evaluation = withRule(rec.evaluation, rule);
+      rec.approved_by = undefined;
+      rec.approval_sha256 = undefined;
+      rec.approved_at = undefined;
+      rec.updated_at = ts;
+      if (this.config.policy.taint.mode === "deny") {
+        rec.status = "denied";
+        rec.denied_by = "policy:taint";
+        rec.decision_note = `Refused before paying: ${rule.detail}.`;
+        throw new TaintedSpend(
+          `Intent ${intentId} was approved at ${before}, before ${rec.intent.agent_id} read untrusted content, so nothing was paid: ${rule.detail}. Stop and tell the user.`,
+          "tainted_run",
+          rec,
+          taint,
+        );
+      }
+      rec.status = "pending_approval";
+      rec.expires_at = new Date(now.getTime() + this.config.policy.approvals.ttl_minutes * 60_000).toISOString();
+      let code: string | undefined;
+      if (this.requireCode && this.canSendCode) {
+        code = newApprovalCode();
+        rec.approval_code = hashApprovalCode(code);
+        rec.approval_code_attempts = 0;
+      }
+      throw new TaintedSpend(
+        `Intent ${intentId} was approved at ${before}, before ${rec.intent.agent_id} read untrusted content, so it needs a human again: ${rule.detail}. ` +
+          "Nothing was paid. Wait with get_intent_status; do not buy another way.",
+        "pending_approval",
+        rec,
+        taint,
+        code,
+      );
     }
     // The cash reserve is checked again at spend time, against a fresh balance: other money may have left since the
     // decision. Not enough room leaves the intent approved, so it can go through once cash comes in.
@@ -746,7 +864,7 @@ export class Governance {
     }
     type Claim = { kind: "replay"; record: IntentRecord } | { kind: "issue"; record: IntentRecord };
     const balance = await this.spendBalance(intentId);
-    const claim = this.claimTx((intents, now, halts): Claim => {
+    const claim = await this.claimTx((intents, now, halts, taints): Claim => {
       const rec = intents[intentId];
       if (!rec) throw new GovernanceError(`No intent ${intentId}. Call submit_purchase_intent first.`, "not_found");
       // Halted agents don't get card details again either: the card itself declines, but don't hand it out.
@@ -771,7 +889,7 @@ export class Governance {
       if (rec.status === "issuing" && now.getTime() - new Date(rec.updated_at).getTime() < ISSUING_STALE_MS) {
         throw new GovernanceError(`A card for ${intentId} is being issued right now. Retry in a few seconds.`, "in_progress");
       }
-      this.assertSpendable(rec, intents, now, halts, balance);
+      this.assertSpendable(rec, intents, now, halts, taints, balance);
       rec.status = "issuing";
       rec.updated_at = now.toISOString();
       return { kind: "issue", record: rec };
@@ -886,7 +1004,7 @@ export class Governance {
 
     type Claim = { kind: "replay"; record: IntentRecord } | { kind: "pay"; record: IntentRecord; payee: Payee };
     const balance = await this.spendBalance(intentId);
-    const claim = this.claimTx((intents, now, halts): Claim => {
+    const claim = await this.claimTx((intents, now, halts, taints): Claim => {
       const rec = intents[intentId];
       if (rec.status === "paid" && rec.payment) return { kind: "replay", record: rec };
       this.assertNotHalted(rec, halts);
@@ -894,7 +1012,7 @@ export class Governance {
         throw new GovernanceError(`A payment for ${intentId} is being sent right now. Retry in a few seconds.`, "in_progress");
       }
       // A stale "paying" means a crash mid-call. Retrying is safe: the rail dedupes on the intent ID.
-      if (rec.status !== "paying") this.assertSpendable(rec, intents, now, halts, balance);
+      if (rec.status !== "paying") this.assertSpendable(rec, intents, now, halts, taints, balance);
       if (rec.intent.is_recurring) {
         throw new GovernanceError(
           `${intentId} is recurring, and a payout is a one-off payment. Route recurring spend to a card rail in policies.yaml.`,
@@ -1050,7 +1168,7 @@ export class Governance {
 
     type Claim = { kind: "replay"; record: IntentRecord } | { kind: "run"; record: IntentRecord };
     const balance = await this.spendBalance(intentId);
-    const claim = this.claimTx((intents, now, halts): Claim => {
+    const claim = await this.claimTx((intents, now, halts, taints): Claim => {
       const rec = intents[intentId];
       if (rec.status === "executed") return { kind: "replay", record: rec };
       if (rec.status === "executing") {
@@ -1062,7 +1180,7 @@ export class Governance {
           "outcome_unknown",
         );
       }
-      this.assertSpendable(rec, intents, now, halts, balance);
+      this.assertSpendable(rec, intents, now, halts, taints, balance);
       rec.status = "executing";
       rec.updated_at = now.toISOString();
       return { kind: "run", record: rec };
@@ -1141,6 +1259,15 @@ export class Governance {
    * a retry re-sends that same one, whose nonce can settle on chain only once, so a retried call can't pay twice.
    */
   async x402Fetch(input: X402FetchInput): Promise<X402FetchResult> {
+    const out = await this.x402FetchOnce(input);
+    // Whatever the server answered is now in the agent's context, and PurseString can't vouch for it.
+    if (out.response && this.config.policy.taint.enabled && this.config.policy.taint.x402_responses) {
+      this.reportTaint({ agent_id: input.agent_id, task_id: input.task_id, source: "x402_fetch", url: input.url, reported_by: "pursestring" });
+    }
+    return out;
+  }
+
+  private async x402FetchOnce(input: X402FetchInput): Promise<X402FetchResult> {
     const cfg = this.config.policy.x402;
     if (!cfg.enabled) throw new GovernanceError("x402 payments are off. Set x402.enabled: true in policies.yaml.", "x402_disabled");
     let url: URL;
@@ -1263,14 +1390,14 @@ export class Governance {
   ): Promise<X402FetchResult> {
     type Claim = { kind: "replay"; record: IntentRecord } | { kind: "pay"; record: IntentRecord; header: { name: string; value: string } };
     const balance = await this.spendBalance(intentId);
-    const claim = this.claimTx((intents, now, halts): Claim => {
+    const claim = await this.claimTx((intents, now, halts, taints): Claim => {
       const rec = intents[intentId];
       if (rec.status === "paid") return { kind: "replay", record: rec };
       this.assertNotHalted(rec, halts);
       if (rec.status === "paying" && now.getTime() - new Date(rec.updated_at).getTime() < ISSUING_STALE_MS) {
         throw new GovernanceError(`A payment for ${intentId} is being sent right now. Retry in a few seconds.`, "in_progress");
       }
-      if (rec.status !== "paying") this.assertSpendable(rec, intents, now, halts, balance);
+      if (rec.status !== "paying") this.assertSpendable(rec, intents, now, halts, taints, balance);
       const x = rec.x402!;
       let header: { name: string; value: string };
       if (x.authorization) {
@@ -1646,6 +1773,7 @@ export class Governance {
       if (approve) {
         r.approved_by = by;
         r.approval_sha256 = terms;
+        r.approved_at = now.toISOString();
       } else r.denied_by = by;
       r.decision_note = note;
       r.decided_via = opts.via;

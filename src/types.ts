@@ -75,6 +75,8 @@ export interface IntentRecord {
   approved_by?: string;
   denied_by?: string;
   decision_note?: string;
+  /** When the current approval was given (auto or human). The taint guard compares it with taints that came after. */
+  approved_at?: string;
   /** SHA-256 of the exact terms (see src/terms.ts), written when the intent is ruled on and shown to the approver. */
   terms_sha256?: string;
   /**

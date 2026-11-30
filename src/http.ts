@@ -145,6 +145,7 @@ function bearerOk(req: IncomingMessage, token: string | undefined): boolean {
  *   POST /settlements                  record a capture or released hold from another rail (admin token)
  *   POST /slack/actions                Slack Approve/Deny buttons  (SLACK_SIGNING_SECRET signature)
  *   POST /jit/authorize                generic real-time authorization for other rails (admin token)
+ *   POST /taint                        mark an agent as having read untrusted content (admin token)
  *   /.well-known/*, /oauth/*           OAuth sign-in for remote MCP clients (when PURSESTRING_PUBLIC_URL is set)
  * With agents.keys in policies.yaml, a caller proves its agent_id with X-PurseString-Agent-Key: <key>, or by sending
  * the agent key as the bearer token, which also counts as signed in.
@@ -371,6 +372,17 @@ export function startHttp(
           return send(res, 200, halt);
         }
         return send(res, 200, await gov.resume({ agent_id: body.agent_id, by: body.by ?? "http-admin", via: "http" }));
+      }
+
+      // For gateways that see what an agent reads (a browsing proxy, an email tool): mark the agent before the content
+      // reaches it. Admin token, since the caller vouches for the agent_id.
+      if (url.pathname === "/taint" && req.method === "POST") {
+        if (!bearerOk(req, adminToken)) {
+          return send(res, 401, { error: adminToken ? "unauthorized" : "set PURSESTRING_ADMIN_TOKEN to enable the taint API" });
+        }
+        const body = ((await readJson(req)) ?? {}) as { agent_id?: string; task_id?: string; source?: string; url?: string; by?: string };
+        if (!body.agent_id || !body.source) return send(res, 400, { error: "agent_id and source are required" });
+        return send(res, 200, gov.reportTaint({ agent_id: body.agent_id, task_id: body.task_id, source: body.source, url: body.url, reported_by: body.by ?? "http-admin" }));
       }
 
       if (url.pathname === "/halts" && req.method === "GET") {

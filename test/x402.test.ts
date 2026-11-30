@@ -242,3 +242,28 @@ test("x402 is off unless enabled", async () => {
   const { gov } = setup({ vendors: { allowlist: [] } }, { x402PrivateKey: KEY });
   await assert.rejects(gov.x402Fetch(call()), (e: GovernanceError) => e.code === "x402_disabled");
 });
+
+test("taint: an x402 answer marks the agent; more calls to that host still auto-pay, other spends need a human", async () => {
+  x402Server();
+  const { gov, store } = x402Setup({ ...POLICY, vendors: { allowlist: ["api.weather.example", "pdfocr.io"] } });
+  const first = await gov.x402Fetch(call());
+  assert.equal(first.paid, true);
+  const mark = store.readAudit(50).find((e) => e.event === "taint_marked") as Record<string, unknown>;
+  assert.equal(mark.source, "x402_fetch");
+  assert.equal(mark.host, "api.weather.example");
+  const second = await gov.x402Fetch(call({ task_id: "t2" }));
+  assert.equal(second.paid, true, "the same host's own answers don't hold up pay-per-call");
+  const card = await gov.submitIntent({
+    agent_id: "research-bot",
+    task_id: "t3",
+    task_goal: "Parse invoice PDF for the trip report",
+    vendor_domain: "pdfocr.io",
+    amount: 5,
+    currency: "USD",
+    is_recurring: false,
+    alternatives_attempted: ["PyPDF2"],
+    reasoning: [],
+  });
+  assert.equal(card.record.status, "pending_approval");
+  assert.equal(card.record.evaluation.rules[0].rule, "taint");
+});

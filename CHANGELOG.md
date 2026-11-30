@@ -13,6 +13,10 @@
 
 - **`approval_sha256`.** Every intent's exact terms (agent, task, vendor, amount in minor units, currency, recurrence, rail, payee, x402 `payTo`, PayPal tool arguments) are hashed when it is ruled on. An approval binds to that hash, it is checked again right before money moves, and one changed cent refuses the payment. Approvers can name the hash they saw (Slack button, `pursestring approve --terms`, `POST /intents/:id/approve`); a different hash approves nothing. The hash is written into Airwallex, Stripe Connect, RazorpayX and Modern Treasury metadata, so the provider's own record shows what was approved.
 
+### Taint guard
+
+- **`taint`** (on by default). After an agent reads untrusted content, its spends need a human for `window_minutes` (or are refused with `mode: deny`), and approvals given before the content was read are asked again before money moves. Marks come from `x402_fetch` answers (further x402 calls to the same host are exempt), the new `report_untrusted_content` MCP tool, and `POST /taint` for gateways.
+
 ### Cash reserve and team budgets
 
 - **`hard_limits.reserve_floor`** (opt-in). Reads the live Airwallex balance and refuses any spend that would take `min(balance, ring_fence)`, less what PurseString has already committed, below the floor. Checked at submit and again before money moves; an unreadable balance fails closed.
