@@ -79,6 +79,9 @@ approvals:
   ttl_minutes: 1440               # pending/approved intents expire after this
   # require_code: true            # terminal approvals need the code sent to Slack/Discord (default: on when either is set)
   slack_approvers: []             # Slack user IDs allowed to press Approve; empty = anyone in the channel
+  passkeys:
+    enabled: false                # approve on a web page by signing the terms hash with a passkey (needs PURSESTRING_PUBLIC_URL)
+    required: false               # every approval must be a passkey signature; Slack, CLI and HTTP can then only deny
 
 notifications:
   slack_webhook_url:              # or SLACK_WEBHOOK_URL
@@ -327,6 +330,33 @@ cards:
 - **Airwallex** puts them on the card as authorization controls, so Airwallex itself declines anything else: `allowed_currencies`, `allowed_merchant_categories`, `allowed_merchant_brands.ids`, and for a single-use card `active_to`, set to the moment PurseString closes it (`cards.ttl_minutes`).
 - **Rails with real-time authorization** (Lithic ASA, `POST /jit/authorize`): PurseString declines a charge under any other category, or with no category, with `category_not_allowed` (`UNAUTHORIZED_MERCHANT` to Lithic).
 - Vendors not listed get no category lock. The controls are written to the audit log with the card (`card_issued.controls`).
+
+## Passkey approvals
+
+An approval can be a signature, not just a button press. With `approvals.passkeys.enabled`, the approver opens the
+intent's approval page and signs its terms hash (`terms_sha256`, the same hash as `approval_sha256`) with a passkey:
+Face ID, Touch ID, Windows Hello or a security key. The passkey must verify the person (biometric or PIN), and it is
+bound to the server's address, so a page on another site can't collect one.
+
+```yaml
+approvals:
+  passkeys:
+    enabled: true
+    required: true     # optional: approving any other way is refused
+```
+
+1. Set `PURSESTRING_PUBLIC_URL` (the https address the server is reached at) and `PURSESTRING_ADMIN_TOKEN`, and run
+   `pursestring --http`.
+2. Each approver opens `<public url>/passkeys`, enters the admin token and a name, and registers a passkey. Public
+   keys are kept in `$PURSESTRING_HOME/passkeys.json`, and each registration is in the audit log.
+3. Approval requests in Slack and Discord carry the link `<public url>/approve/<intent_id>`. The page shows the
+   amount, vendor, who gets paid, the agent and why it needs a person, and one button.
+
+The signature is stored on the intent (`approval_signature`). `pursestring verify-approval <intent_id>` checks it later
+with only the approver's public key: the terms still hash to `approval_sha256`, and the signature is over that hash.
+If anything about the payment changes after approval, both the check before money moves and this command catch it.
+
+Passkeys work the same on every rail, since approval happens before any rail is called.
 
 ## Verified agent identity
 

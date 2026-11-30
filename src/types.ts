@@ -90,6 +90,20 @@ export interface IntentRecord {
     failed_payment: PaymentRecord;
     started_at: string;
   };
+  /**
+   * For a passkey approval: the WebAuthn assertion over approval_sha256, kept whole so anyone with the approver's
+   * public key (passkeys.json) can check it later without trusting PurseString: `pursestring verify-approval <id>`.
+   */
+  approval_signature?: {
+    credential_id: string;
+    approver: string;
+    alg: number;
+    authenticator_data: string;
+    client_data_json: string;
+    signature: string;
+    rp_id: string;
+    origin: string;
+  };
   /** SHA-256 of the exact terms (see src/terms.ts), written when the intent is ruled on and shown to the approver. */
   terms_sha256?: string;
   /**

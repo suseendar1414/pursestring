@@ -42,6 +42,9 @@ Usage:
   pursestring simulate-charge <intent_id> <amount> [--merchant "PDFOCR.IO"]
                                 Pretend the merchant charged the intent's card and show the
                                 real-time authorization decision (works with the mock rail)
+  pursestring verify-approval <intent_id>
+                                Check an approval: the terms still match the hash that was approved,
+                                and a passkey approval's signature verifies with the approver's key
   pursestring policy               Print the active policy, where it was loaded from, and its policy_hash
   pursestring oauth revoke         Sign out every app connected with OAuth (ChatGPT, claude.ai)
 
@@ -203,6 +206,17 @@ async function main() {
       console.log(`${rec.intent_id} is now ${rec.status}.`);
       if (rec.approval_sha256 && rec.status === "approved") console.log(`approval_sha256: ${rec.approval_sha256}`);
       return;
+    }
+    case "verify-approval": {
+      if (!arg) throw new Error("usage: pursestring verify-approval <intent_id>");
+      const { gov } = build();
+      const r = gov.verifyApproval(arg);
+      if (r.ok) {
+        console.log(`OK: approved by ${r.approver ?? "unknown"}; the terms still hash to ${r.approval_sha256}.`);
+        return;
+      }
+      for (const p of r.problems) console.error(`- ${p}`);
+      process.exit(1);
     }
     case "halt": {
       const { gov } = build();

@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 
 /** How an approval or denial reached PurseString. Recorded on the intent and in the audit log. */
-export type ApprovalChannel = "cli" | "http" | "slack";
+export type ApprovalChannel = "cli" | "http" | "slack" | "passkey";
 
 /** What we persist about an approval code: a salted scrypt hash, never the code itself. */
 export interface ApprovalCodeHash {
