@@ -67,6 +67,7 @@ export class StripeConnectAdapter implements CardAdapter {
       transfer_group: req.intent_id,
       description: req.note.slice(0, 500),
       "metadata[pursestring_intent_id]": req.intent_id,
+      ...(req.approval_sha256 ? { "metadata[approval_sha256]": req.approval_sha256 } : {}),
     });
     const t = await callRail<Transfer>("Stripe", `${this.baseUrl}/v1/transfers`, {
       method: "POST",

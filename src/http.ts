@@ -302,12 +302,14 @@ export function startHttp(
         if (payload.type !== "block_actions" || !action?.value || (!approve && action.action_id !== "pursestring_deny")) {
           return void res.writeHead(200).end();
         }
+        // "<intent_id>|<terms hash>" on buttons from messages that showed the hash; a bare intent ID on older ones.
+        const [intentId, termsSha256] = action.value.split("|");
         const userId = payload.user?.id ?? "unknown";
         const who = `slack:${payload.user?.username ?? payload.user?.name ?? userId} (${userId})`;
         const allowed = gov.config.policy.approvals.slack_approvers;
         res.writeHead(200).end();
         if (allowed.length && !allowed.includes(userId)) {
-          gov.audit("slack_decision_refused", { intent_id: action.value, by: who, reason: "not in approvals.slack_approvers" });
+          gov.audit("slack_decision_refused", { intent_id: intentId, by: who, reason: "not in approvals.slack_approvers" });
           return slackRespond(payload.response_url, {
             response_type: "ephemeral",
             replace_original: false,
@@ -315,7 +317,7 @@ export function startHttp(
           });
         }
         try {
-          const rec = gov.decide(action.value, approve, who, undefined, { via: "slack" });
+          const rec = gov.decide(intentId, approve, who, undefined, { via: "slack", ...(termsSha256 ? { terms_sha256: termsSha256 } : {}) });
           slackRespond(payload.response_url, {
             replace_original: true,
             text: `${approve ? ":white_check_mark: Approved" : ":no_entry: Denied"} by <@${userId}>: ${formatMoney(rec.intent.amount, rec.intent.currency)} at ${rec.intent.vendor_domain} (${rec.intent_id})`,
@@ -384,9 +386,12 @@ export function startHttp(
         }
         const m = url.pathname.match(/^\/intents\/([\w-]+)\/(approve|deny)$/);
         if (m && req.method === "POST") {
-          const body = ((await readJson(req)) ?? {}) as { by?: string; note?: string };
-          const rec = gov.decide(m[1], m[2] === "approve", body.by ?? "http-admin", body.note, { via: "http" });
-          return send(res, 200, { intent_id: rec.intent_id, status: rec.status });
+          const body = ((await readJson(req)) ?? {}) as { by?: string; note?: string; terms_sha256?: string };
+          const rec = gov.decide(m[1], m[2] === "approve", body.by ?? "http-admin", body.note, {
+            via: "http",
+            ...(body.terms_sha256 ? { terms_sha256: body.terms_sha256 } : {}),
+          });
+          return send(res, 200, { intent_id: rec.intent_id, status: rec.status, ...(rec.approval_sha256 ? { approval_sha256: rec.approval_sha256 } : {}) });
         }
         if (url.pathname === "/intents" && req.method === "GET") {
           const status = url.searchParams.get("status");

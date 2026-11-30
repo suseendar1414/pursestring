@@ -110,11 +110,12 @@ test("Slack buttons approve over a signed request and record who clicked", async
   const server = startHttp(ctx.gov, 0, "127.0.0.1", { quiet: true });
   await new Promise((r) => server.once("listening", r));
   const port = (server.address() as AddressInfo).port;
-  const click = async (user: string, actionId: string, signed = true) => {
+  const terms = ctx.gov.store.get(ctx.id)!.terms_sha256!;
+  const click = async (user: string, actionId: string, signed = true, value = `${ctx.id}|${terms}`) => {
     const payload = {
       type: "block_actions",
       user: { id: user, username: user.toLowerCase() },
-      actions: [{ action_id: actionId, value: ctx.id }],
+      actions: [{ action_id: actionId, value }],
       response_url: "https://example.com/not-slack",
     };
     const body = new URLSearchParams({ payload: JSON.stringify(payload) }).toString();
@@ -127,11 +128,14 @@ test("Slack buttons approve over a signed request and record who clicked", async
     assert.equal(await click("U_ALICE", "pursestring_approve", false), 401);
     assert.equal(await click("U_MALLORY", "pursestring_approve"), 200);
     assert.equal(ctx.gov.store.get(ctx.id)?.status, "pending_approval", "only listed Slack users can approve");
+    assert.equal(await click("U_ALICE", "pursestring_approve", true, `${ctx.id}|${"0".repeat(64)}`), 200);
+    assert.equal(ctx.gov.store.get(ctx.id)?.status, "pending_approval", "a button for other terms approves nothing");
     assert.equal(await click("U_ALICE", "pursestring_approve"), 200);
     const rec = ctx.gov.store.get(ctx.id)!;
     assert.equal(rec.status, "approved");
     assert.equal(rec.decided_via, "slack");
     assert.equal(rec.approved_by, "slack:u_alice (U_ALICE)");
+    assert.equal(rec.approval_sha256, rec.terms_sha256);
   } finally {
     server.close();
   }

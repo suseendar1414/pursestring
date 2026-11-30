@@ -54,7 +54,7 @@ export class ModernTreasuryAdapter implements CardAdapter {
         originating_account_id: this.opts.originatingAccountId,
         receiving_account_id: receiving,
         description: req.note.slice(0, 500),
-        metadata: { pursestring_intent_id: req.intent_id },
+        metadata: { pursestring_intent_id: req.intent_id, ...(req.approval_sha256 ? { approval_sha256: req.approval_sha256 } : {}) },
       }),
     });
     return { payment_id: po.id, status: po.status };

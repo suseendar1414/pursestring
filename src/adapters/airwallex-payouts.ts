@@ -115,7 +115,7 @@ export class AirwallexPayoutsAdapter implements CardAdapter {
       reference: `PS${req.intent_id.replace(/^int_/, "").replace(/[^A-Za-z0-9]/g, "")}`.slice(0, 18),
       // Not passed to the beneficiary.
       remarks: req.note.slice(0, 140),
-      metadata: { pursestring_intent_id: req.intent_id },
+      metadata: { pursestring_intent_id: req.intent_id, ...(req.approval_sha256 ? { approval_sha256: req.approval_sha256 } : {}) },
     };
     try {
       return AirwallexPayoutsAdapter.result(await this.client.request<Transfer>("POST", "/api/v1/transfers/create", { body }));

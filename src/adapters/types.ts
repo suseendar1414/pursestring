@@ -17,6 +17,8 @@ export interface IssueCardRequest {
   valid_until?: string;
   /** Refuse charges in any other currency than `currency`, on rails that can (cards.lock_currency). */
   lock_currency?: boolean;
+  /** The approved terms' hash. Rails with metadata store it on the card, so the issuer's record shows what was approved. */
+  approval_sha256?: string;
 }
 
 export interface PayoutRequest {
@@ -27,6 +29,8 @@ export interface PayoutRequest {
   payee: Payee;
   /** Shown to the vendor with the payment. */
   note: string;
+  /** The approved terms' hash. Rails with metadata store it on the payment. */
+  approval_sha256?: string;
 }
 
 export interface PayoutResult {

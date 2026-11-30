@@ -124,6 +124,8 @@ export class AirwallexAdapter implements CardAdapter {
       metadata: {
         intent_id: req.intent_id.slice(0, META_VALUE_MAX),
         vendor_domain: req.vendor_domain.slice(0, META_VALUE_MAX),
+        // The hash of the exact approved terms, so Airwallex's own record of the card shows what a human approved.
+        ...(req.approval_sha256 ? { approval_sha256: req.approval_sha256 } : {}),
       },
       authorization_controls: {
         allowed_transaction_count: req.single_use ? "SINGLE" : "MULTIPLE",

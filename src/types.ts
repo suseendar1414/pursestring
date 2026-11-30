@@ -75,6 +75,13 @@ export interface IntentRecord {
   approved_by?: string;
   denied_by?: string;
   decision_note?: string;
+  /** SHA-256 of the exact terms (see src/terms.ts), written when the intent is ruled on and shown to the approver. */
+  terms_sha256?: string;
+  /**
+   * The terms hash the approval covers (auto or human). Re-computed right before money moves: if the terms no longer
+   * hash to it, nothing is paid. Also written into the rail's own record where the rail has metadata.
+   */
+  approval_sha256?: string;
   /** Set when the policy denied this intent at submit: a strike against the agent (kill_switch.strikes). */
   strike_at?: string;
   /** How the human decision arrived: cli, http or slack. */
