@@ -1,4 +1,4 @@
-import { toMinor } from "../money.js";
+import { toMajor, toMinor } from "../money.js";
 import type { CardDetails } from "../types.js";
 import { callRail } from "./http-json.js";
 import type { CardAdapter, PayoutRequest, PayoutResult } from "./types.js";
@@ -75,6 +75,22 @@ export class StripeConnectAdapter implements CardAdapter {
       body: form.toString(),
     });
     return StripeConnectAdapter.result(t);
+  }
+
+  /**
+   * The platform balance transfers are paid from (GET /v1/balance): the available amounts in this currency, in major
+   * units. Pending funds aren't counted, since a transfer can't use them.
+   */
+  async getBalance(currency: string): Promise<number> {
+    const cur = currency.toUpperCase();
+    const b = await callRail<{ available?: { amount: number; currency: string }[] }>("Stripe", `${this.baseUrl}/v1/balance`, {
+      method: "GET",
+      headers: this.headers(),
+    });
+    const entries = (b.available ?? []).filter((e) => e.currency.toUpperCase() === cur);
+    if (!entries.length) throw new Error(`Stripe reports no ${cur} balance.`);
+    const minor = entries.reduce((s, e) => s + e.amount, 0);
+    return STRIPE_TWO_DECIMAL.has(cur) ? minor / 100 : toMajor(minor, cur);
   }
 
   async getPayout(paymentId: string): Promise<PayoutResult> {

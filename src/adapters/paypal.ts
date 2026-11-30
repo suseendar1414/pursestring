@@ -103,6 +103,22 @@ export class PayPalAdapter implements CardAdapter {
     return PayPalAdapter.result(batch);
   }
 
+  /**
+   * The available PayPal balance payouts are sent from (GET /v1/reporting/balances, needs the "balance" scope on
+   * the app), in major units.
+   */
+  async getBalance(currency: string): Promise<number> {
+    const cur = currency.toUpperCase();
+    const r = await this.call<{ balances?: { currency?: string; available_balance?: { currency_code?: string; value?: string } }[] }>(
+      "GET",
+      `/v1/reporting/balances?currency_code=${encodeURIComponent(cur)}`,
+    );
+    const hit = (r.balances ?? []).find((b) => (b.available_balance?.currency_code ?? b.currency)?.toUpperCase() === cur);
+    const value = Number(hit?.available_balance?.value);
+    if (!hit || !Number.isFinite(value)) throw new Error(`PayPal reports no available ${cur} balance.`);
+    return value;
+  }
+
   async getPayout(paymentId: string): Promise<PayoutResult> {
     return PayPalAdapter.result(await this.call<PayoutBatch>("GET", `/v1/payments/payouts/${encodeURIComponent(paymentId)}`));
   }

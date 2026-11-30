@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { Rails } from "../src/adapters/index.js";
 import { ModernTreasuryAdapter } from "../src/adapters/modern-treasury.js";
+import { PayPalAdapter } from "../src/adapters/paypal.js";
 import { RazorpayXAdapter } from "../src/adapters/razorpayx.js";
 import { StripeConnectAdapter } from "../src/adapters/stripe-connect.js";
 import { parsePolicy, type Config } from "../src/config.js";
@@ -186,4 +187,51 @@ test("each payout rail pays the payee field it owns, through governance, once", 
   assert.equal(mt.record.rail, "modern_treasury");
   await assert.rejects(gov.sendPayment(mt.record.intent_id), (e: GovernanceError) => e.code === "no_payee" && /modern_treasury_account/.test(e.message));
   assert.equal(calls.filter((c) => c.init.method === "POST").length, 1);
+});
+
+test("balances for the reserve floor: Stripe, PayPal and Modern Treasury read their available balance", async () => {
+  const calls: Call[] = [];
+  stubFetch(calls, (path) => {
+    if (path === "/v1/balance") return { available: [{ amount: 123456, currency: "usd" }, { amount: 999, currency: "eur" }], pending: [{ amount: 5000, currency: "usd" }] };
+    if (path === "/v1/oauth2/token") return { access_token: "tok", expires_in: 900 };
+    if (path === "/v1/reporting/balances") return { balances: [{ currency: "USD", available_balance: { currency_code: "USD", value: "2500.75" } }] };
+    if (path === "/api/internal_accounts/ia_1/balance_reports") {
+      return [
+        { as_of_date: "2026-11-29", balances: [{ amount: 100, currency: "USD", balance_type: "closing_available" }] },
+        { as_of_date: "2026-11-30", as_of_time: "10:00:00", balances: [{ amount: 777700, currency: "USD", balance_type: "current_available" }] },
+      ];
+    }
+    return {};
+  });
+  assert.equal(await new StripeConnectAdapter({ secretKey: "sk_test_abc" }).getBalance("USD"), 1234.56);
+  await assert.rejects(new StripeConnectAdapter({ secretKey: "sk_test_abc" }).getBalance("GBP"), /no GBP balance/);
+  assert.equal(await new PayPalAdapter({ clientId: "cid", clientSecret: "sec" }).getBalance("usd"), 2500.75);
+  const mt = new ModernTreasuryAdapter({ organizationId: "org", apiKey: "key", originatingAccountId: "ia_1" });
+  assert.equal(await mt.getBalance("USD"), 7777);
+  await assert.rejects(mt.getBalance("EUR"), /no available EUR/);
+});
+
+test("reserve floor on a Stripe balance: a spend that would dip below the floor is refused", async () => {
+  const calls: Call[] = [];
+  stubFetch(calls, (path) => (path === "/v1/balance" ? { available: [{ amount: 50000, currency: "usd" }] } : {}));
+  const dir = mkdtempSync(join(tmpdir(), "pursestring-reserve-stripe-"));
+  const config: Config = {
+    policy: parsePolicy({
+      adapter: { type: "stripe_connect" },
+      vendors: { allowlist: ["acme.example"] },
+      payees: [{ vendor: "acme.example", stripe_account: "acct_1Acme" }],
+      hard_limits: { max_amount: 1000, per_agent_daily_budget: 1000, reserve_floor: { amount: 480, currency: "USD", source: "stripe_connect" } },
+    }),
+    policyPath: null,
+    homeDir: dir,
+    env: {},
+  };
+  const gov = new Governance(config, new Store(dir), new Rails(config, { stripe_connect: new StripeConnectAdapter({ secretKey: "sk_test_abc" }) }), {
+    approvalRequested: async () => {},
+  });
+  const ok = await gov.submitIntent(intent({ vendor_domain: "acme.example", amount: 15 }));
+  assert.equal(ok.record.status, "approved");
+  const over = await gov.submitIntent(intent({ vendor_domain: "acme.example", amount: 25, task_id: "t-2" }));
+  assert.notEqual(over.record.status, "approved");
+  assert.ok(over.record.evaluation.rules.some((r) => r.rule === "hard_limits.reserve_floor" && !r.passed));
 });
