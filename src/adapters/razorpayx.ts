@@ -66,7 +66,7 @@ export class RazorpayXAdapter implements CardAdapter {
         reference_id: req.intent_id,
         // Narration shows on the vendor's bank statement: letters, digits and spaces, kept short.
         narration: req.note.replace(/[^A-Za-z0-9 ]/g, " ").replace(/\s+/g, " ").trim().slice(0, 30),
-        notes: { pursestring_intent_id: req.intent_id },
+        notes: { pursestring_intent_id: req.intent_id, ...(req.approval_sha256 ? { approval_sha256: req.approval_sha256 } : {}) },
       }),
     });
     return { payment_id: p.id, status: p.status };

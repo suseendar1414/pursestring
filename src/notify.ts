@@ -101,18 +101,24 @@ function summaryLines(rec: IntentRecord, code?: string): string[] {
     ...(rec.x402 ? [`*Pays to:* ${rec.x402.pay_to} on ${rec.x402.network} (from ${rec.x402.url})`] : []),
     `*Alternatives tried:* ${i.alternatives_attempted.length ? i.alternatives_attempted.join("; ") : "none"}`,
     `*Why it needs you:* ${failed.map((r) => `${r.rule}: ${r.detail}`).join(" | ")}`,
+    ...(rec.terms_sha256 ? [`*Terms hash:* \`${rec.terms_sha256}\` (approving approves exactly these terms)`] : []),
     "",
     approveLine(rec, code),
     ...(code ? ["_Keep the code to yourself: it's what stops the agent approving its own purchase._"] : []),
   ];
 }
 
-export function slackButtons(intentId: string) {
+/**
+ * Approve and Deny buttons. The approve button carries the terms hash shown in the message, so pressing it approves
+ * exactly those terms: if they changed in between, the approval is refused.
+ */
+export function slackButtons(intentId: string, termsSha256?: string) {
+  const value = termsSha256 ? `${intentId}|${termsSha256}` : intentId;
   return {
     type: "actions",
     block_id: "pursestring_decision",
     elements: [
-      { type: "button", action_id: "pursestring_approve", style: "primary", text: { type: "plain_text", text: "Approve" }, value: intentId },
+      { type: "button", action_id: "pursestring_approve", style: "primary", text: { type: "plain_text", text: "Approve" }, value },
       { type: "button", action_id: "pursestring_deny", style: "danger", text: { type: "plain_text", text: "Deny" }, value: intentId },
     ],
   };
@@ -147,7 +153,7 @@ export class WebhookNotifier implements Notifier {
             { type: "section", text: { type: "mrkdwn", text: `*${title}*` } },
             { type: "section", text: { type: "mrkdwn", text: lines.join("\n") } },
             // Buttons only work when the webhook belongs to a Slack app whose interactivity URL points at /slack/actions.
-            ...(slackSigningSecret ? [slackButtons(rec.intent_id)] : []),
+            ...(slackSigningSecret ? [slackButtons(rec.intent_id, rec.terms_sha256)] : []),
             { type: "context", elements: [{ type: "mrkdwn", text: `intent ${rec.intent_id} · expires ${rec.expires_at}` }] },
           ],
         }),

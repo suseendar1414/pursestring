@@ -208,8 +208,19 @@ An approval is only as good as the facts it was made on. Right before a card is 
 - The rail must still be the one policy routes the vendor to.
 - A payout must still go to the payee the approver saw. A payee swapped or removed in `policies.yaml` refuses the payment.
 - An x402 `payTo` must still match the address pinned in `x402.pay_to`.
+- The terms must still hash to the `approval_sha256` the approval covers (see below).
 
 A failed re-check denies the intent (`denied_by: policy:execution_recheck`), logs `execution_recheck_failed` with what changed, and returns `stale_evidence` to the agent; nothing is paid. Passing re-checks are logged on the payment entry as `recheck.outcome`: `unchanged`, `re_evaluated` (policy changed, still allowed) or `no_evidence` (an intent from before this version, checked against today's policy only). A payee added to `policies.yaml` after the decision is paid and marked `payee_added_after_decision`, because adding it is itself a human edit. A payout that crashed mid-call and whose payee has since changed is not re-sent anywhere: it returns `outcome_unknown` so a human can check the rail first.
+
+### Approval hash (approval_sha256)
+
+An approval covers one exact set of terms, not just an intent ID. When an intent is ruled on, PurseString hashes its terms (`terms_sha256`): the intent ID, agent, task and line item, the vendor, the amount in whole minor units, the currency, whether it recurs, the rail, the payee's fingerprint, the x402 `payTo`, network, asset and price, or the PayPal tool and its arguments. Change any of them, even by one cent, and the hash changes. The code is in `src/terms.ts`.
+
+- The Slack or Discord message shows the hash, and the Slack Approve button carries it, so pressing it approves exactly the terms in the message. `pursestring approve <id> --terms <hash>` and `POST /intents/:id/approve` with `{"terms_sha256": "..."}` do the same from the terminal and over HTTP. A hash that doesn't match approves nothing (`terms_mismatch`).
+- Terms edited after they were shown can't be approved at all.
+- The approval stores `approval_sha256`. Auto-approvals get it too.
+- Right before money moves, the terms are hashed again. If they no longer match, the re-check fails and nothing is paid.
+- The hash goes into the rail's own record where the rail has metadata: Airwallex cards and transfers, Stripe Connect transfers, RazorpayX payouts and Modern Treasury payment orders (`metadata.approval_sha256`). The provider's record then shows which exact terms were approved, and can be checked against the audit log (`human_approved`, `card_issued` and `payment_sent` entries).
 
 ## Payment adapters
 

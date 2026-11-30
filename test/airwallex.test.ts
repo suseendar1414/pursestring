@@ -388,6 +388,17 @@ test("airwallex card: the approved terms become card controls (currency, MCCs, b
   });
 });
 
+test("airwallex card and payout: approval_sha256 goes into Airwallex's own metadata", async () => {
+  const hash = "ab".repeat(32);
+  const calls = stubFetch([...cardRoutes(), ...payoutRoutes()]);
+  await cards().issueCard({ ...cardReq, approval_sha256: hash });
+  await payouts().sendPayout({ ...payReq, approval_sha256: hash });
+  const card = calls.find((c) => c.url.endsWith("/cards/create"))!.body as any;
+  assert.equal(card.metadata.approval_sha256, hash);
+  const transfer = calls.find((c) => c.url.endsWith("/transfers/create"))!.body as any;
+  assert.deepEqual(transfer.metadata, { pursestring_intent_id: payReq.intent_id, approval_sha256: hash });
+});
+
 test("airwallex card: a recurring card gets no active_to, and freeze/unfreeze set INACTIVE and ACTIVE", async () => {
   const calls = stubFetch([...cardRoutes(), on("POST", `/api/v1/issuing/cards/${CARD_ID}/update`, { body: EX.card_update_200 })]);
   const a = cards();

@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { exponent, formatMinor, isWholeMinor, toMajor, toMinor } from "./money.js";
 import { cardCostMinor, holdStatus, openHoldMinor, usedMinor } from "./holds.js";
 import { idempotencyKey, spentToday, Store } from "./store.js";
+import { termsHash } from "./terms.js";
 import { velocityRule } from "./velocity.js";
 import {
   atomicToCents,
@@ -109,6 +110,8 @@ export interface DecideOptions {
   /** Where the decision came from. Terminal approvals need the one-time code when codes are required. */
   via: ApprovalChannel;
   code?: string;
+  /** The terms hash the approver was shown. When given, the approval only goes through if the terms still hash to it. */
+  terms_sha256?: string;
 }
 
 /** A real-time authorization request from a card issuer: "merchant X wants $45 on card Y. Approve?" */
@@ -378,6 +381,14 @@ export class Governance {
         problems.push(`the payee changed since approval: approved ${ev.payee.destination}, policies.yaml now says ${current.evidence.destination}`);
       }
     }
+    // The approval covers one exact set of terms. Anything that edits them after approval (a hand-edited state file,
+    // a bug, another process) is caught here, before money moves.
+    if (rec.approval_sha256) {
+      const now_ = termsHash(rec);
+      if (now_ !== rec.approval_sha256) {
+        problems.push(`the terms no longer match the approved terms (approval_sha256 ${rec.approval_sha256.slice(0, 12)}…, now ${now_.slice(0, 12)}…)`);
+      }
+    }
     if (rec.x402) {
       const pins = this.config.policy.x402.pay_to.filter((p) => domainMatches(rec.intent.vendor_domain, p.vendor));
       if (pins.length && !pins.some((p) => p.address.toLowerCase() === rec.x402!.pay_to.toLowerCase())) {
@@ -561,6 +572,8 @@ export class Governance {
         ...(status === "denied" ? { denied_by: "policy" } : {}),
         ...(strike ? { strike_at: ts } : {}),
       };
+      record.terms_sha256 = termsHash(record);
+      if (status === "approved") record.approval_sha256 = record.terms_sha256;
       if (status === "pending_approval" && this.requireCode && this.canSendCode) {
         approvalCode = newApprovalCode();
         record.approval_code = hashApprovalCode(approvalCode);
@@ -600,6 +613,7 @@ export class Governance {
         status: record.status,
         policy_file: this.config.policyPath,
         evidence: record.evidence,
+        terms_sha256: record.terms_sha256,
       });
       if (record.status === "pending_approval") await this.notifier.approvalRequested(record, { code: approvalCode });
     }
@@ -648,6 +662,7 @@ export class Governance {
         rec.evaluation = fresh;
         rec.status = fresh.decision === "deny" ? "denied" : "pending_approval";
         rec.approved_by = undefined;
+        rec.approval_sha256 = undefined;
         rec.updated_at = now.toISOString();
         throw new GovernanceError(`Intent ${intentId} no longer qualifies for auto-approval: ${fresh.summary}`, rec.status);
       }
@@ -749,6 +764,7 @@ export class Governance {
         single_use: singleUse,
         memo: `pursestring ${rec.intent_id} ${rec.intent.agent_id}/${rec.intent.task_id} ${rec.intent.vendor_domain}`,
         lock_currency: this.config.policy.cards.lock_currency,
+        ...(rec.approval_sha256 ? { approval_sha256: rec.approval_sha256 } : {}),
         ...(controls.mcc.length ? { mcc: controls.mcc } : {}),
         ...(controls.brands.length ? { merchant_brand_ids: controls.brands } : {}),
         ...(validUntil ? { valid_until: validUntil } : {}),
@@ -797,6 +813,7 @@ export class Governance {
         merchant_brand_ids: controls.brands,
       },
       approved_by: updated.approved_by,
+      approval_sha256: updated.approval_sha256,
       recheck: updated.recheck,
     });
     return { card: { ...card, expires_at: updated.card?.expires_at }, record: updated, replayed: false };
@@ -906,6 +923,7 @@ export class Governance {
         currency: rec.intent.currency,
         payee: claim.payee,
         note: `${rec.intent.task_goal} (PurseString ${rec.intent_id}, ${rec.intent.agent_id}/${rec.intent.task_id})`,
+        ...(rec.approval_sha256 ? { approval_sha256: rec.approval_sha256 } : {}),
       });
     } catch (err) {
       this.store.transact((intents, now) => {
@@ -1563,10 +1581,29 @@ export class Governance {
           };
         }
       }
+      const terms = termsHash(r);
+      if (approve) {
+        // The terms written down when the intent was ruled on are what the approver was shown.
+        if (r.terms_sha256 && r.terms_sha256 !== terms) {
+          throw new GovernanceError(
+            `The terms of ${intentId} changed after they were shown for approval, so it can't be approved. Deny it and have the agent submit again.`,
+            "terms_mismatch",
+          );
+        }
+        // An approver who names the hash they were shown gets exactly those terms or nothing.
+        if (opts.terms_sha256 && opts.terms_sha256.toLowerCase() !== terms) {
+          throw new GovernanceError(
+            `The terms hash you approved (${opts.terms_sha256.slice(0, 12)}…) isn't ${intentId}'s (${terms.slice(0, 12)}…). Nothing was approved.`,
+            "terms_mismatch",
+          );
+        }
+      }
       // Hard denials stay denied: a human cannot approve past a deny rule.
       r.status = approve ? "approved" : "denied";
-      if (approve) r.approved_by = by;
-      else r.denied_by = by;
+      if (approve) {
+        r.approved_by = by;
+        r.approval_sha256 = terms;
+      } else r.denied_by = by;
       r.decision_note = note;
       r.decided_via = opts.via;
       r.approval_code = undefined;
@@ -1590,6 +1627,7 @@ export class Governance {
       note,
       // The approver's process may run a different policy than the one that ruled on the intent: both are on record.
       decided_under_policy_hash: out.rec.evidence?.policy_hash,
+      ...(approve ? { approval_sha256: out.rec.approval_sha256 } : {}),
     });
     return out.rec;
   }

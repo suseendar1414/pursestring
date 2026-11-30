@@ -26,7 +26,7 @@ Usage:
                                 Run the MCP server over Streamable HTTP (for Docker / remote agents)
   pursestring init                 Write an example policies.yaml in the current directory
   pursestring pending              List intents waiting for a human
-  pursestring approve <intent_id> [--code XXXXX-XXXXX] [--by name] [--note text]
+  pursestring approve <intent_id> [--code XXXXX-XXXXX] [--terms <sha256>] [--by name] [--note text]
                                 --code is the one-time code from the Slack or Discord message,
                                 required when approvals.require_code is on
   pursestring deny <intent_id> [--by name] [--note text]
@@ -115,6 +115,7 @@ async function main() {
       by: { type: "string" },
       note: { type: "string" },
       code: { type: "string" },
+      terms: { type: "string" },
       merchant: { type: "string" },
       agent: { type: "string" },
       reason: { type: "string" },
@@ -186,6 +187,7 @@ async function main() {
         console.log(`${r.intent_id}  ${formatMoney(i.amount, i.currency)}  ${i.vendor_domain}${i.is_recurring ? " (recurring)" : ""}  agent=${i.agent_id} task=${i.task_id}`);
         console.log(`    goal: ${i.task_goal}`);
         console.log(`    why:  ${r.evaluation.summary}`);
+        if (r.terms_sha256) console.log(`    terms: ${r.terms_sha256}`);
       }
       return;
     }
@@ -196,8 +198,10 @@ async function main() {
       const rec = gov.decide(arg, cmd === "approve", values.by ?? process.env.USER ?? "cli", values.note, {
         via: "cli",
         code: values.code,
+        ...(values.terms ? { terms_sha256: values.terms } : {}),
       });
       console.log(`${rec.intent_id} is now ${rec.status}.`);
+      if (rec.approval_sha256 && rec.status === "approved") console.log(`approval_sha256: ${rec.approval_sha256}`);
       return;
     }
     case "halt": {
