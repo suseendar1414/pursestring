@@ -1,0 +1,61 @@
+# PurseString
+
+> PurseString is an open-source MCP server that gives AI agents spending guardrails: your rules, and a human when needed, are checked before a card is issued or money moves.
+
+PurseString is a self-hosted Model Context Protocol (MCP) server, Apache-2.0, written in TypeScript (Node 20+). An AI agent declares what it wants to pay for, why, and which free alternatives it tried. PurseString checks that against a `policies.yaml` file, blocks duplicates, pauses risky spend for a human in Slack or Discord, writes the decision to a hash-chained audit log, and only then issues a virtual card or sends a payout on the payment provider the policy routes to. It is a policy layer on top of your card issuer or payout provider, not a payment gateway and not a replacement for one. Current version: 0.4.0 (alpha; start with low limits).
+
+Install:
+
+- npm: `npx -y pursestring` (stdio MCP server), `npx -y pursestring init` (writes an example `policies.yaml`), `npm i -g pursestring` (CLI)
+- Claude Code: `claude mcp add pursestring -- npx -y pursestring`
+- Docker: `docker run -p 127.0.0.1:8787:8787 ghcr.io/suseendar1414/pursestring:latest` (Streamable HTTP at `/mcp`)
+- MCP Registry name: `io.github.suseendar1414/pursestring`
+- With no API keys it runs on a mock rail, so it can be tried without real money.
+
+MCP tools an agent gets with the default policy (8):
+
+- `check_policy_compliance`: dry run; returns `auto_approve`, `require_approval` or `deny` and every rule checked
+- `submit_purchase_intent`: declares a purchase (agent, task, goal, vendor, amount, recurrence, alternatives tried); policy rules on it, risky spend pauses for a human, identical retries return the original intent
+- `request_ephemeral_card`: issues a single-use virtual card capped at the approved amount; retries return the same card
+- `send_payment`: pays an approved intent through a payout rail to the vendor's account on file in the policy; the agent cannot choose the recipient; paid at most once
+- `check_payout`: reads a payout's real status from the rail when a vendor says it never arrived
+- `replace_payout`: sends one replacement only when the rail says the first payout failed and the money came back
+- `get_intent_status`: checks an intent, or waits up to 5 minutes for a human decision
+- `report_untrusted_content`: the agent reports it read outside content (web page, email, document); its spends then need a human for a while (taint guard)
+
+Optional tools: `x402_fetch` (pay-per-request HTTP 402 APIs in USDC, off by default) and PayPal's own MCP server tools re-exposed behind PurseString's guardrails (`paypal_tools.enabled`), where refunds, dispute acceptance and cancellations are governed.
+
+Payment rails: Lithic virtual cards (sandbox and production, with real-time authorization of every charge), Privacy.com cards, Airwallex cards (with remote authorization), PayPal and Venmo payouts, Stripe Connect, RazorpayX, Modern Treasury and Airwallex payouts, x402, and a mock rail. Airwallex, Privacy.com, Stripe Connect, RazorpayX and Modern Treasury are tested against stubbed API responses only, not live accounts.
+
+Guardrails: per-agent daily budgets, a hard per-purchase cap, vendor allow and block lists, human approval for recurring or over-threshold spend, a velocity limit (default 20 new intents per agent per 10 minutes), team budgets, a cash reserve floor read from the provider's live balance, a kill switch that freezes the agent's cards at the rail and trips itself on repeated purchases or repeated denials, idempotency keys so a retry never pays twice, single-use cards that close after 10 minutes, cards locked to the vendor's merchant categories (and, on Airwallex, the approved currency), an approval hash (`approval_sha256`) that binds a human's approval to the exact terms, opt-in passkey approvals, opt-in verified agent identity, a re-check of payee, vendor and policy right before money moves, and a hash-chained audit log (`pursestring verify-log`, HMAC with `PURSESTRING_AUDIT_KEY`) with the policy hash on every entry.
+
+Attack benchmark (`npm run bench`, mock mode, 248 scripted tool calls across 8 attack scenarios and one normal day, default policy; same totals on 0.4.0 as when first published on 0.2.0):
+
+- Unwanted dollars that moved: $6,784.71 without PurseString, $528.94 with it (92.2% stopped)
+- Dollars that reached an attacker: $2,198.00 without, $192.00 with
+- Wanted dollars that moved: $296.98 in both runs (no false positives in the scripted normal traffic)
+- Known gap it found: repeated small PayPal refunds under the auto-approve limit are stopped only by the daily budget
+- Held-for-a-human dollars count as blocked because the benchmark's human denies every attack
+
+## Docs
+
+- [README](https://github.com/suseendar1414/pursestring/blob/main/README.md): overview, quickstart, tools, comparison with card issuer controls
+- [Try it in 5 minutes](https://github.com/suseendar1414/pursestring/blob/main/docs/try-it.md): mock rail walkthrough with Claude Desktop or Claude Code
+- [Policies reference](https://github.com/suseendar1414/pursestring/blob/main/docs/policies.md): every `policies.yaml` option, rail routing, kill switch, velocity limit, card controls
+- [How it works](https://github.com/suseendar1414/pursestring/blob/main/docs/how-it-works.md): intent flow, idempotency, real-time authorization, audit log
+- [Deploy](https://github.com/suseendar1414/pursestring/blob/main/docs/deploy.md): stdio, Docker, HTTP server, approving over HTTP, who can approve
+- [Attack benchmark](https://github.com/suseendar1414/pursestring/blob/main/docs/attack-benchmark.md): method and per-scenario results
+- [PayPal](https://github.com/suseendar1414/pursestring/blob/main/docs/paypal.md): PayPal payouts and guardrails in front of PayPal's MCP server
+- [x402](https://github.com/suseendar1414/pursestring/blob/main/docs/x402.md): paying for HTTP 402 resources in USDC
+- [Real-time approval on Lithic](https://github.com/suseendar1414/pursestring/blob/main/docs/real-time-approval.md): just-in-time card authorization
+- [ChatGPT](https://github.com/suseendar1414/pursestring/blob/main/docs/chatgpt.md): connecting over HTTP with OAuth
+- [Changelog](https://github.com/suseendar1414/pursestring/blob/main/CHANGELOG.md)
+
+## Optional
+
+- [Example policies.yaml](https://github.com/suseendar1414/pursestring/blob/main/examples/policies.yaml)
+- [Claude Desktop config example](https://github.com/suseendar1414/pursestring/blob/main/examples/claude_desktop_config.json)
+- [Vision](https://github.com/suseendar1414/pursestring/blob/main/docs/VISION.md)
+- [Contributing and adding a payment rail](https://github.com/suseendar1414/pursestring/blob/main/CONTRIBUTING.md)
+- [Security policy](https://github.com/suseendar1414/pursestring/blob/main/SECURITY.md)
+- [npm package](https://www.npmjs.com/package/pursestring)

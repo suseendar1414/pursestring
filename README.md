@@ -141,7 +141,13 @@ Or `docker compose up -d` from a clone. See **[docs/deploy.md](docs/deploy.md)**
 | `check_policy_compliance` | Dry run. Returns `auto_approve`, `require_approval` or `deny`, and every rule checked. Nothing is issued, nobody is pinged. |
 | `submit_purchase_intent` | Declares the purchase. Policy decides; risky spend pauses and pings a human. Identical retries return the original intent. |
 | `request_ephemeral_card` | Issues a single-use card capped at the approved amount, only for an approved intent. Retries return the same card. |
+| `send_payment` | Pays an approved intent through a payout rail to the vendor's account on file in the policy. The agent can't choose the recipient, and each intent is paid at most once. |
+| `check_payout` | When a vendor says a payment never arrived, reads its real status from the rail, never from the vendor's message. |
+| `replace_payout` | Sends one replacement, only when the rail says the first payout failed and the money came back. |
 | `get_intent_status` | Checks status, or waits up to 5 minutes for a human to approve or deny. |
+| `report_untrusted_content` | The agent reports that it read outside content (a web page, an email); its spends then need a human for a while. |
+
+Optional: `x402_fetch` pays for HTTP 402 APIs in USDC ([docs/x402.md](docs/x402.md)), and PayPal's own MCP tools can be re-exposed with guardrails ([docs/paypal.md](docs/paypal.md#govern-paypals-mcp-server)). For a one-page summary written for AI assistants, see [`llms.txt`](llms.txt).
 
 What the agent sends:
 
