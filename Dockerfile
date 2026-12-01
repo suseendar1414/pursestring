@@ -8,6 +8,10 @@ COPY src ./src
 RUN npm run build && npm prune --omit=dev
 
 FROM node:22-alpine
+LABEL org.opencontainers.image.source="https://github.com/suseendar1414/pursestring" \
+      org.opencontainers.image.title="PurseString" \
+      org.opencontainers.image.description="Spending guardrails for AI agents: your rules, and a human when needed, checked before money moves." \
+      org.opencontainers.image.licenses="Apache-2.0"
 ENV NODE_ENV=production \
     PURSESTRING_HOME=/data \
     PURSESTRING_POLICY=/config/policies.yaml \
