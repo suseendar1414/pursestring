@@ -176,3 +176,52 @@ test("when PayPal refuses a refund nothing is recorded as spent and the approval
   assert.equal(r.first.status, 422);
   assert.equal(gov.store.get(r.last.pursestring.intent_id)?.status, "approved");
 });
+
+test("refunds without a human are capped per rolling window across all agents, so a new agent_id gets no new allowance", async () => {
+  const { gov, call, refunds } = await connect({ hard_limits: { per_agent_daily_budget: 1000 } });
+  // Different agents, captures and amounts: no per-agent limit or loop check applies, only the shared window ($100).
+  for (const [i, v] of ["24.00", "21.00", "18.00", "15.00", "12.00"].entries()) {
+    const r = await call("create_refund", refund(v, { capture_id: `CAP-W${i}`, agent_id: `support-bot-${i}` }));
+    assert.equal(r.isError, false, v);
+  }
+  const over = await call("create_refund", refund("11.00", { capture_id: "CAP-W9", agent_id: "support-bot-new" }));
+  assert.equal(over.first.error, "pending_approval");
+  const rule = gov.store.get(over.first.intent_id)!.evaluation.rules.find((x) => x.rule === "paypal_tools.refunds.auto_approve_window");
+  assert.equal(rule?.passed, false);
+  assert.equal(refunds.length, 5, "$90 ran, the refund that would make $101 waits");
+  const fits = await call("create_refund", refund("10.00", { capture_id: "CAP-W10", agent_id: "support-bot-other" }));
+  assert.equal(fits.isError, false, "exactly $100 is allowed");
+});
+
+test("refunds a human approved don't use up the auto-approve window", async () => {
+  const { gov, call, refunds } = await connect({ hard_limits: { per_agent_daily_budget: 1000 } });
+  const big = await call("create_refund", refund("95.00", { capture_id: "CAP-H1" }));
+  gov.decide(big.first.intent_id, true, "alice");
+  assert.equal((await call("create_refund", refund("95.00", { capture_id: "CAP-H1", intent_id: big.first.intent_id }))).isError, false);
+  const small = await call("create_refund", refund("20.00", { capture_id: "CAP-H2" }));
+  assert.equal(small.isError, false);
+  assert.equal(refunds.length, 2);
+});
+
+test("the refund window can be turned off", async () => {
+  const { call, refunds } = await connect({
+    hard_limits: { per_agent_daily_budget: 1000 },
+    paypal_tools: { refunds: { auto_approve_window: { enabled: false } } },
+  });
+  for (const [i, v] of ["24.00", "21.00", "18.00", "15.00", "12.00", "11.00"].entries()) {
+    await call("create_refund", refund(v, { capture_id: `CAP-O${i}`, agent_id: `support-bot-${i}` }));
+  }
+  assert.equal(refunds.length, 6);
+});
+
+test("loop detection halts an agent that keeps refunding near-identical amounts to different captures", async () => {
+  const { call, refunds } = await connect({ hard_limits: { per_agent_daily_budget: 1000 } });
+  const out = [];
+  for (let i = 0; i < 6; i++) out.push(await call("create_refund", refund("9.00", { capture_id: `CAP-L${i}` })));
+  assert.equal(refunds.length, 4, "the 5th near-identical refund trips the kill switch");
+  assert.equal(out[5].isError, true);
+  assert.equal(out[4].first.error, "halted", "the refund that tripped it");
+  assert.equal(out[5].first.error, "halted", "and the agent stays halted");
+  const other = await call("create_refund", refund("9.00", { capture_id: "CAP-L9", agent_id: "billing-bot" }));
+  assert.equal(other.isError, false, "another agent isn't halted");
+});

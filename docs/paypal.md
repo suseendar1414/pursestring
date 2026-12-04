@@ -17,7 +17,8 @@ agent ──create_refund──▶ PurseString ──policy──▶ run now / p
 ```
 
 - **Read-only tools pass straight through** unchanged, such as `list_transactions`, `get_order` and `list_disputes`.
-- **Refunds are ruled on by amount.** A refund under `refunds.auto_approve_under` runs at once. A larger one waits for a human in Slack, Discord or the terminal. A refund over `refunds.max_amount` is refused. A full refund with no amount always waits for a human. Refunds count toward the agent's daily budget.
+- **Refunds are ruled on by amount.** A refund under `refunds.auto_approve_under` runs at once. A larger one waits for a human in Slack, Discord or the terminal. A refund over `refunds.max_amount` is refused. A full refund with no amount always waits for a human. Refunds count toward the agent's daily budget and the velocity limit, and loop detection halts an agent that sends five near-identical refunds in ten minutes.
+- **Refunds without a human share one rolling limit.** `refunds.auto_approve_window` caps how much is refunded without a human in a rolling window, counted across every agent together ($100 in 1,440 minutes by default), so an agent can't reset it by claiming a new `agent_id`. A refund that would go past it waits for a human. Refunds a human approved don't count toward it.
 - **Some tools always need a human**, whatever the amount. The defaults are `accept_dispute_claim`, `cancel_subscription`, `cancel_sent_invoice` and `update_subscription`. Tools on `deny` never run.
 - **Each approved call runs once.** A governed tool takes two extra fields, `agent_id` and `reason`. When a call pauses, the agent waits with `get_intent_status` and then repeats the same call with the `intent_id`. An approval only covers the exact arguments it was given, so the agent can't get $80 approved and then refund $400. Repeating a call that already ran returns PayPal's first answer instead of refunding twice.
 - **Everything is in the audit log**, including what the agent wanted to do, why, which rules applied and who approved it.
@@ -28,6 +29,7 @@ paypal_tools:
   refunds:
     auto_approve_under: 25
     max_amount: 500
+    auto_approve_window: { enabled: true, minutes: 1440, max_total: 100 }
   require_approval: [accept_dispute_claim, cancel_subscription, cancel_sent_invoice, update_subscription]
   deny: []
 ```

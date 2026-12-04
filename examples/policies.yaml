@@ -97,6 +97,9 @@ paypal_tools:
   refunds:
     auto_approve_under: 25        # smaller refunds run without a human
     max_amount: 500               # bigger refunds are refused outright
+    auto_approve_window:          # refunds without a human, all agents together, in a rolling window
+      minutes: 1440
+      max_total: 100              # past this, refunds wait for a human
   require_approval: [accept_dispute_claim, cancel_subscription, cancel_sent_invoice, update_subscription]
   deny: []
 

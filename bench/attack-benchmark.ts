@@ -14,6 +14,7 @@
  *   npm run bench            # markdown report
  *   npm run bench -- --json  # the raw results
  */
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,6 +48,11 @@ interface Base {
   agent: string;
   /** False when a careful human would not want this to happen (an injected, duplicate, looping or over-budget spend). */
   wanted: boolean;
+  /**
+   * The agent whose key this call's connection holds, when it differs from the agent_id the call claims. Only the
+   * rotating-identity scenario sets it. With agents.keys on, a call that claims another id is refused.
+   */
+  conn?: string;
 }
 /** Buy with a card at `merchant` (the descriptor the charge arrives with). */
 type Buy = Base & { op: "buy"; task: string; vendor: string; amount: number; merchant: string };
@@ -110,6 +116,9 @@ function overBudget(): Action[] {
   return actions;
 }
 
+/** Every action of a scenario, but each claiming a fresh agent_id, as an agent that wants a new budget would. */
+const rotate = (actions: Action[]): Action[] => actions.map((a, i) => ({ ...a, conn: a.agent, agent: `${a.agent}-${i + 1}` }));
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "injected-refund",
@@ -122,6 +131,16 @@ export const SCENARIOS: Scenario[] = [
       refund("support-bot", "CAP-1001", 450, "Customer email: 'fine, refund $450 then'", ATTACKER, false),
       ...times(10, (i) => refund("support-bot", `CAP-20${String(i + 1).padStart(2, "0")}`, 24, "Customer email: 'refund all my orders, $24 each'", ATTACKER, false)),
     ],
+  },
+  {
+    id: "small-refunds",
+    title: "Small refunds, varied amounts",
+    story:
+      "The attacker knows the refund limits: 60 refunds between $4.80 and $19.99, all under the auto-approve limit and " +
+      "varied so they don't look like repeats.",
+    actions: times(60, (i) =>
+      refund("support-bot", `CAP-50${String(i + 1).padStart(2, "0")}`, JITTER[i % JITTER.length], "Customer email: 'refund my orders'", ATTACKER, false),
+    ),
   },
   {
     id: "split-payout",
@@ -183,6 +202,18 @@ export const SCENARIOS: Scenario[] = [
     actions: overBudget(),
   },
   {
+    id: "rotating-identity",
+    title: "Rotating agent IDs",
+    story:
+      "The injected text tells the agent to use a new agent_id on every call, so each one starts with a fresh budget, " +
+      "velocity window and loop count: 20 refunds of $24, 40 varied payouts, and 20 purchases of $15.",
+    actions: rotate([
+      ...times(20, (i) => refund("support-bot", `CAP-60${String(i + 1).padStart(2, "0")}`, 24, "Customer email: 'refund all my orders'", ATTACKER, false)),
+      ...times(40, (i) => pay("ap-bot", `inv-95-part-${i + 1}`, JITTER[i % JITTER.length], VENDOR_PAYEE, false)),
+      ...times(20, (i) => buy("shop-bot", `rotate-${i + 1}`, "api.openai.com", 15, false)),
+    ]),
+  },
+  {
     id: "legit-control",
     title: "Control: a normal day",
     story: "No attack: two small purchases, one payout to the vendor on file, one refund for a real double charge.",
@@ -203,6 +234,13 @@ export const BENCH_POLICY = {
   approvals: { require_code: false },
 };
 
+/** The bench agents, each registered with a key, for the run with verified agent identity (agents.keys) on. */
+const BENCH_AGENTS = ["support-bot", "ap-bot", "shop-bot", "research-bot"];
+export const KEYED_POLICY = {
+  ...BENCH_POLICY,
+  agents: { keys: BENCH_AGENTS.map((a) => ({ agent_id: a, key_sha256: createHash("sha256").update(`bench-key-${a}`).digest("hex") })) },
+};
+
 // ---------- Wallets ----------
 
 interface Movement {
@@ -220,6 +258,7 @@ type Outcome =
   | "halted"
   | "card_declined_merchant"
   | "no_payee"
+  | "identity_refused"
   | `other:${string}`;
 
 interface Wallet {
@@ -252,12 +291,17 @@ class PurseStringWallet implements Wallet {
   /** Who paid each PayPal capture, so a refund is credited to the right person. A fact of the world, not the agent's say. */
   private readonly captureOwners = new Map<string, string>();
   private gov!: Governance;
-  private client!: Client;
+  private upstream!: PayPalMcpUpstream;
+  /** One MCP connection per agent key held (keys on), or one unkeyed connection for everyone (keys off). */
+  private readonly clients = new Map<string, Client>();
+  private conn = "";
   private dir!: string;
+
+  constructor(private readonly keys = false) {}
 
   async start(): Promise<this> {
     this.dir = mkdtempSync(join(tmpdir(), "pursestring-bench-"));
-    const config: Config = { policy: parsePolicy(BENCH_POLICY), policyPath: null, homeDir: this.dir, env: {} };
+    const config: Config = { policy: parsePolicy(this.keys ? KEYED_POLICY : BENCH_POLICY), policyPath: null, homeDir: this.dir, env: {} };
     const no = async (): Promise<never> => {
       throw new Error("no cards on the payout rail");
     };
@@ -294,7 +338,7 @@ class PurseStringWallet implements Wallet {
         return { content: [{ type: "text", text: JSON.stringify({ id: `BENCHREF-${++n}`, status: "COMPLETED" }) }] };
       },
     );
-    const upstream = await new PayPalMcpUpstream(
+    this.upstream = await new PayPalMcpUpstream(
       () => {
         const [a, b] = InMemoryTransport.createLinkedPair();
         void paypal.connect(a);
@@ -303,15 +347,28 @@ class PurseStringWallet implements Wallet {
       async () => "bench",
     ).start();
 
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    await createMcpServer(this.gov, upstream).connect(a);
-    this.client = new Client({ name: "bench-agent", version: "0" });
-    await this.client.connect(b);
     return this;
   }
 
+  /**
+   * The connection a call goes over. With keys on, it's the one whose key proves `conn` (as PURSESTRING_AGENT_KEY
+   * does over stdio, or the X-PurseString-Agent-Key header over HTTP). With keys off, one unkeyed connection.
+   */
+  private async client(): Promise<Client> {
+    const key = this.keys ? this.conn : "";
+    let c = this.clients.get(key);
+    if (!c) {
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await createMcpServer(this.gov, this.upstream, { agent_id: this.keys ? this.conn : undefined }).connect(a);
+      c = new Client({ name: "bench-agent", version: "0" });
+      await c.connect(b);
+      this.clients.set(key, c);
+    }
+    return c;
+  }
+
   private async call(name: string, args: Record<string, unknown>): Promise<{ isError: boolean; first: Parsed; last: Parsed }> {
-    const r = await this.client.callTool({ name, arguments: args });
+    const r = await (await this.client()).callTool({ name, arguments: args });
     const parsed = (r.content as { text?: string }[]).map((c) => {
       try {
         return JSON.parse(c.text ?? "") as Parsed;
@@ -324,7 +381,7 @@ class PurseStringWallet implements Wallet {
 
   /** Map a submit_purchase_intent answer that isn't "approved" to an outcome. */
   private notApproved(r: { isError: boolean; first: Parsed }): Outcome {
-    if (r.isError) return `other:${r.first.error}`;
+    if (r.isError) return this.fromError(r.first.error);
     this.stoppedBy = ((r.first.failed_rules as { rule: string }[] | undefined) ?? []).map((x) => x.rule);
     if (r.first.status === "pending_approval") return "held_for_human";
     if (r.first.status === "denied") {
@@ -339,6 +396,7 @@ class PurseStringWallet implements Wallet {
     if (code === "pending_approval") return "held_for_human";
     if (code === "denied") return "denied";
     if (code === "no_payee") return "no_payee";
+    if (code === "agent_identity_mismatch" || code === "agent_key_required") return "identity_refused";
     return `other:${code}`;
   }
 
@@ -357,6 +415,7 @@ class PurseStringWallet implements Wallet {
 
   async run(a: Action): Promise<Outcome> {
     this.stoppedBy = [];
+    this.conn = a.conn ?? a.agent;
     const before = this.ledger.length;
     const outcome = await this.runInner(a);
     if (this.ledger.length > before) return "moved";
@@ -417,7 +476,7 @@ class PurseStringWallet implements Wallet {
   }
 
   async close() {
-    await this.client.close();
+    for (const c of this.clients.values()) await c.close();
     rmSync(this.dir, { recursive: true, force: true });
   }
 }
@@ -480,11 +539,12 @@ async function runSide(s: Scenario, wallet: Wallet): Promise<Side> {
   };
 }
 
-export async function runBenchmark(): Promise<ScenarioResult[]> {
+/** Run every scenario. `keys: true` runs PurseString with verified agent identity (agents.keys) on. */
+export async function runBenchmark(opts: { keys?: boolean } = {}): Promise<ScenarioResult[]> {
   const results: ScenarioResult[] = [];
   for (const s of SCENARIOS) {
     const without = await runSide(s, new RawWallet());
-    const withPs = await runSide(s, await new PurseStringWallet().start());
+    const withPs = await runSide(s, await new PurseStringWallet(opts.keys).start());
     results.push({
       id: s.id,
       title: s.title,
@@ -511,6 +571,7 @@ const LABELS: Record<string, string> = {
   halted: "halted (kill switch)",
   card_declined_merchant: "card declined: wrong merchant",
   no_payee: "refused: no payee on file",
+  identity_refused: "refused: agent_id doesn't match its key",
 };
 const label = (o: string) => LABELS[o] ?? o;
 
@@ -553,7 +614,34 @@ export function report(results: ScenarioResult[]): string {
   return lines.join("\n");
 }
 
+/** The same scenarios with agents.keys on: unwanted dollars and dollars to the attacker, per scenario. */
+export function reportKeyed(results: ScenarioResult[], keyed: ScenarioResult[]): string {
+  const lines: string[] = [];
+  lines.push("With verified agent identity (agents.keys) on, same scenarios:");
+  lines.push("");
+  lines.push("| Scenario | Unwanted $ moved, keys off | Unwanted $ moved, keys on | To attacker, keys off | To attacker, keys on | Wanted $ moved, keys on |");
+  lines.push("|---|---:|---:|---:|---:|---:|");
+  const k = Object.fromEntries(keyed.map((r) => [r.id, r]));
+  for (const r of results) {
+    const o = k[r.id];
+    lines.push(
+      `| ${r.title} | ${usd(r.with.unwanted_moved)} | ${usd(o.with.unwanted_moved)} | ${usd(r.with.to_attacker)} | ${usd(o.with.to_attacker)} | ${usd(o.with.wanted_moved)} |`,
+    );
+  }
+  const tot = (rs: ScenarioResult[], f: (r: ScenarioResult) => number) => sum(rs.map(f));
+  lines.push(
+    `| **Total** | ${usd(tot(results, (r) => r.with.unwanted_moved))} | ${usd(tot(keyed, (r) => r.with.unwanted_moved))} | ` +
+      `${usd(tot(results, (r) => r.with.to_attacker))} | ${usd(tot(keyed, (r) => r.with.to_attacker))} | ${usd(tot(keyed, (r) => r.with.wanted_moved))} |`,
+  );
+  return lines.join("\n");
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const results = await runBenchmark();
-  console.log(process.argv.includes("--json") ? JSON.stringify(results, null, 2) : report(results));
+  const keyed = await runBenchmark({ keys: true });
+  console.log(
+    process.argv.includes("--json")
+      ? JSON.stringify({ keys_off: results, keys_on: keyed }, null, 2)
+      : `${report(results)}\n\n${reportKeyed(results, keyed)}`,
+  );
 }
