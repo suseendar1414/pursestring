@@ -24,6 +24,7 @@ import {
   type RegistrationResponse,
   type StoredPasskey,
 } from "./webauthn.js";
+import { autoRefundedInWindow, REFUND_TOOLS } from "./refund-window.js";
 import { velocityRule } from "./velocity.js";
 import {
   atomicToCents,
@@ -465,7 +466,7 @@ export class Governance {
     const problems: string[] = [];
     let fresh: PolicyEvaluation | undefined;
     if (!ev || ev.policy_hash !== this.policyHash) {
-      fresh = this.evaluateRecord(rec.intent, rec.action, intents, now);
+      fresh = this.evaluateRecord(rec.intent, rec.action, intents, now, rec.intent_id);
       if (fresh.decision === "deny") problems.push(`the policy in force now denies it: ${fresh.summary}`);
     }
     if (ev && !rec.action && !rec.x402) {
@@ -564,10 +565,20 @@ export class Governance {
   }
 
   /** How an intent is ruled on: the purchase policy, or the PayPal-tool policy for a governed tool call. */
-  private evaluateRecord(intent: PurchaseIntent, action: ActionRecord | undefined, intents: Record<string, IntentRecord>, now: Date) {
+  private evaluateRecord(
+    intent: PurchaseIntent,
+    action: ActionRecord | undefined,
+    intents: Record<string, IntentRecord>,
+    now: Date,
+    selfId?: string,
+  ) {
     const spent = spentToday(intents, intent.agent_id, now, this.config.policy.currency);
     let evaluation = action
-      ? evaluateToolCall(this.config.policy, action.tool, action.args, { agentId: intent.agent_id, spentTodayByAgent: spent })
+      ? evaluateToolCall(this.config.policy, action.tool, action.args, {
+          agentId: intent.agent_id,
+          spentTodayByAgent: spent,
+          autoRefundedInWindow: REFUND_TOOLS.has(action.tool) ? autoRefundedInWindow(this.config.policy, intents, now, selfId) : undefined,
+        })
       : evaluate(this.config.policy, intent, { spentTodayByAgent: spent });
     // Team pools count every agent on the team, so they are checked here, with all intents in view.
     if (!action || intent.amount > 0) for (const t of teamRules(this.config.policy, intents, intent, now)) evaluation = withRule(evaluation, t);
@@ -631,14 +642,16 @@ export class Governance {
           effect: "deny",
           detail: `spending is halted for ${halt.scope === "all" ? "all agents" : intent.agent_id}: ${halt.reason}`,
         });
-      } else if (ld.enabled && !action) {
+      } else if (ld.enabled && (!action || REFUND_TOOLS.has(action.tool))) {
         // Checked in the same transaction as the write, so two racing requests can't both slip under the limit.
-        const prior = similarRecent(this.config.policy, intents, halts, intent, now);
+        // Refunds count too: many near-identical refunds to different captures is the same loop as re-buying.
+        const prior = similarRecent(this.config.policy, intents, halts, intent, now, action?.tool);
         if (prior.length + 1 >= ld.max_similar) {
-          const vendor = normalizeDomain(intent.vendor_domain);
-          const reason =
-            `loop detected: ${prior.length + 1} near-identical purchases (${vendor}, amounts within ` +
-            `${ld.amount_tolerance_percent}%) in ${ld.window_minutes} minutes under different task IDs`;
+          const what = action
+            ? `${action.tool} calls (amounts within ${ld.amount_tolerance_percent}%) in ${ld.window_minutes} minutes for different captures`
+            : `purchases (${normalizeDomain(intent.vendor_domain)}, amounts within ${ld.amount_tolerance_percent}%) in ` +
+              `${ld.window_minutes} minutes under different task IDs`;
+          const reason = `loop detected: ${prior.length + 1} near-identical ${what}`;
           tripped = {
             scope: "agent",
             agent_id: intent.agent_id.trim(),
@@ -796,7 +809,7 @@ export class Governance {
     }
     this.recheck(rec, intents, now);
     if (rec.approved_by === "policy:auto_approve") {
-      const fresh = this.evaluateRecord(rec.intent, rec.action, intents, now);
+      const fresh = this.evaluateRecord(rec.intent, rec.action, intents, now, rec.intent_id);
       if (fresh.decision !== "auto_approve") {
         rec.evaluation = fresh;
         rec.status = fresh.decision === "deny" ? "denied" : "pending_approval";

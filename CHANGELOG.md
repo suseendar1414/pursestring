@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Refunds can't be dripped out in small amounts
+
+A reader of the attack benchmark asked whether lowering `refunds.auto_approve_under` closes the injected-refund leak or just pushes the attacker to smaller refunds. Measured: it just pushes them smaller. So:
+
+- **Shared refund window.** `paypal_tools.refunds.auto_approve_window` (default on: $100 in 1,440 minutes) caps refunds that run without a human, counted across all agents together, so a new `agent_id` doesn't reset it. Past it, refunds wait for a human. Human-approved refunds don't count. Checked under the same lock as the budget, and again right before the refund runs. Rule: `paypal_tools.refunds.auto_approve_window`.
+- **Loop detection covers refunds.** Five near-identical refunds to different captures in ten minutes halt the agent, like five near-identical purchases do. Refunds are compared only with refunds.
+
+### Attack benchmark: two new scenarios and a run with agent keys
+
+- **Small refunds, varied amounts** (60 refunds under the auto-approve limit) and **rotating agent IDs** (a new `agent_id` on every call).
+- `npm run bench` now also runs every scenario with verified agent identity (`agents.keys`) on.
+- New totals, 388 calls: unwanted spend $8,767.61 without PurseString, $1,409.59 with it (83.9% stopped), $532.43 with agent keys on (93.9%). Money reaching an attacker: $3,399.74, $291.49, $195.49. On the original 9 scenarios: $432.94 moved (was $528.94) and $96.00 to the attacker (was $192.00). See docs/attack-benchmark.md.
+
 ## 0.4.0 (2026-11-30)
 
 ⚠️ Still alpha. Start with low limits. Most of what's new is stub-tested against the providers' published API specs; the Airwallex real-time authorization path in particular should be checked with one sandbox charge before you rely on it.

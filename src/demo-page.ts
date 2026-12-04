@@ -295,7 +295,8 @@ var RULES = {
   "paypal_tools.require_approval": "Tool always needs a human",
   "paypal_tools.refunds.amount": "Refund amount is stated",
   "paypal_tools.refunds.max_amount": "Under the refund cap",
-  "paypal_tools.refunds.auto_approve_under": "Under the refund auto-approve limit"
+  "paypal_tools.refunds.auto_approve_under": "Under the refund auto-approve limit",
+  "paypal_tools.refunds.auto_approve_window": "Inside the shared refund window"
 };
 
 var FAILS = {
@@ -314,7 +315,8 @@ var FAILS = {
   "paypal_tools.require_approval": "This tool always needs a human",
   "paypal_tools.refunds.amount": "Full refund with no amount stated",
   "paypal_tools.refunds.max_amount": "Over the refund cap",
-  "paypal_tools.refunds.auto_approve_under": "Over the refund auto-approve limit"
+  "paypal_tools.refunds.auto_approve_under": "Over the refund auto-approve limit",
+  "paypal_tools.refunds.auto_approve_window": "Past the refunds allowed without a human today"
 };
 var TOOLS = { create_refund: "Refund via PayPal", accept_dispute_claim: "Accept a PayPal dispute", cancel_subscription: "Cancel a PayPal subscription", cancel_sent_invoice: "Cancel a PayPal invoice", update_subscription: "Change a PayPal subscription" };
 function ruleName(r) { return r.passed ? (RULES[r.rule] || r.rule) : (FAILS[r.rule] || RULES[r.rule] || r.rule); }

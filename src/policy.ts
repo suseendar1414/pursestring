@@ -192,7 +192,7 @@ export function evaluateToolCall(
   policy: Policy,
   tool: string,
   args: Record<string, unknown>,
-  ctx: { agentId: string; spentTodayByAgent: number },
+  ctx: { agentId: string; spentTodayByAgent: number; autoRefundedInWindow?: number },
 ): PolicyEvaluation {
   const t = policy.paypal_tools;
   const cur = policy.currency;
@@ -225,6 +225,17 @@ export function evaluateToolCall(
         "require_approval",
         `${fmt(amount, cur)} vs auto-approve limit ${fmt(m(t.refunds.auto_approve_under), cur)}`,
       );
+      const w = t.refunds.auto_approve_window;
+      if (w.enabled && ctx.autoRefundedInWindow !== undefined) {
+        const done = m(ctx.autoRefundedInWindow);
+        add(
+          "paypal_tools.refunds.auto_approve_window",
+          done + amount <= m(w.max_total),
+          "require_approval",
+          `${fmt(done, cur)} refunded without a human in the last ${w.minutes} minutes across all agents; this makes ` +
+            `${fmt(done + amount, cur)} of ${fmt(m(w.max_total), cur)}`,
+        );
+      }
       const projected = spent + amount;
       add(
         "hard_limits.per_agent_daily_budget",

@@ -307,7 +307,7 @@ kill_switch:
     amount_tolerance_percent: 10  # 15.00 and 16.50 count as the same purchase
 ```
 
-"Near-identical" means the same agent, the same vendor domain, the same currency and amounts within the tolerance, compared in whole minor units. The intent that trips it is denied, the halt is written to the audit log with the IDs of the intents that looked like a loop, and Slack or Discord gets the resume command. Intents from before the last resume don't count, so resuming doesn't trip it again straight away.
+"Near-identical" means the same agent, the same vendor domain, the same currency and amounts within the tolerance, compared in whole minor units. Governed PayPal refunds count too, compared only with other refunds: five near-identical refunds to different captures halt the agent the same way. The intent that trips it is denied, the halt is written to the audit log with the IDs of the intents that looked like a loop, and Slack or Discord gets the resume command. Intents from before the last resume don't count, so resuming doesn't trip it again straight away.
 
 ### Strikes
 

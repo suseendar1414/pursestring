@@ -29,12 +29,12 @@ Payment rails: Lithic virtual cards (sandbox and production, with real-time auth
 
 Guardrails: per-agent daily budgets, a hard per-purchase cap, vendor allow and block lists, human approval for recurring or over-threshold spend, a velocity limit (default 20 new intents per agent per 10 minutes), team budgets, a cash reserve floor read from the provider's live balance, a kill switch that freezes the agent's cards at the rail and trips itself on repeated purchases or repeated denials, idempotency keys so a retry never pays twice, single-use cards that close after 10 minutes, cards locked to the vendor's merchant categories (and, on Airwallex, the approved currency), an approval hash (`approval_sha256`) that binds a human's approval to the exact terms, opt-in passkey approvals, opt-in verified agent identity, a re-check of payee, vendor and policy right before money moves, and a hash-chained audit log (`pursestring verify-log`, HMAC with `PURSESTRING_AUDIT_KEY`) with the policy hash on every entry.
 
-Attack benchmark (`npm run bench`, mock mode, 248 scripted tool calls across 8 attack scenarios and one normal day, default policy; same totals on 0.4.0 as when first published on 0.2.0):
+Attack benchmark (`npm run bench`, mock mode, 388 scripted tool calls across 10 attack scenarios and one normal day, default policy):
 
-- Unwanted dollars that moved: $6,784.71 without PurseString, $528.94 with it (92.2% stopped)
-- Dollars that reached an attacker: $2,198.00 without, $192.00 with
-- Wanted dollars that moved: $296.98 in both runs (no false positives in the scripted normal traffic)
-- Known gap it found: repeated small PayPal refunds under the auto-approve limit are stopped only by the daily budget
+- Unwanted dollars that moved: $8,767.61 without PurseString, $1,409.59 with it (83.9% stopped), $532.43 with verified agent identity (agents.keys) on (93.9% stopped)
+- Dollars that reached an attacker: $3,399.74 without, $291.49 with, $195.49 with agent keys
+- Wanted dollars that moved: $296.98 in all runs (no false positives in the scripted normal traffic)
+- Known gap: without agent keys, an agent that claims a new agent_id on every call gets fresh per-agent budgets; refunds are still capped by a window shared across agents
 - Held-for-a-human dollars count as blocked because the benchmark's human denies every attack
 
 ## Docs

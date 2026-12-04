@@ -66,6 +66,8 @@ export function similarRecent(
   halts: Halts,
   intent: PurchaseIntent,
   now: Date,
+  /** The governed PayPal tool this intent is for (refunds), or undefined for a purchase. Only like is compared with like. */
+  tool?: string,
 ): IntentRecord[] {
   const ld = policy.kill_switch.loop_detection;
   let since = now.getTime() - ld.window_minutes * 60_000;
@@ -74,7 +76,7 @@ export function similarRecent(
     if (resumed) since = Math.max(since, new Date(resumed).getTime());
   }
   return Object.values(intents)
-    .filter((r) => !r.action && new Date(r.created_at).getTime() >= since && similar(policy, r.intent, intent))
+    .filter((r) => r.action?.tool === tool && new Date(r.created_at).getTime() >= since && similar(policy, r.intent, intent))
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 

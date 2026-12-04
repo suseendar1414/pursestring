@@ -272,8 +272,19 @@ const PolicySchema = z.object({
           auto_approve_under: z.number().nonnegative().default(25),
           /** Refunds over this amount are refused outright, even with a human. */
           max_amount: z.number().positive().default(500),
+          /**
+           * How much may be refunded without a human in a rolling window, counted across every agent together, so an
+           * agent can't reset it by claiming a new agent_id. A refund that would go past it waits for a human.
+           */
+          auto_approve_window: z
+            .object({
+              enabled: z.boolean().default(true),
+              minutes: z.number().int().positive().default(1440),
+              max_total: z.number().nonnegative().default(100),
+            })
+            .default({ enabled: true, minutes: 1440, max_total: 100 }),
         })
-        .default({ auto_approve_under: 25, max_amount: 500 }),
+        .default({ auto_approve_under: 25, max_amount: 500, auto_approve_window: { enabled: true, minutes: 1440, max_total: 100 } }),
       /** Tools that always wait for a human, whatever the amount. */
       require_approval: z
         .array(z.string())
@@ -284,7 +295,7 @@ const PolicySchema = z.object({
     .default({
       enabled: false,
       command: ["npx", "-y", "@paypal/mcp@1.8.1", "--tools=all"],
-      refunds: { auto_approve_under: 25, max_amount: 500 },
+      refunds: { auto_approve_under: 25, max_amount: 500, auto_approve_window: { enabled: true, minutes: 1440, max_total: 100 } },
       require_approval: ["accept_dispute_claim", "cancel_subscription", "cancel_sent_invoice", "update_subscription"],
       deny: [],
     }),
